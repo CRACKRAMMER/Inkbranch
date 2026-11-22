@@ -467,6 +467,26 @@ func (s *Service) ClearReaderSessionCookie(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// ReadReaderSessionRaw decrypts the reader session cookie without checking access-token expiry,
+// allowing logout handlers to revoke refresh tokens even after the access token has expired.
+func (s *Service) ReadReaderSessionRaw(r *http.Request) (*ReaderSession, error) {
+	if !s.cfg.UsesCitadel() || r == nil {
+		return nil, ErrUnauthorized
+	}
+	c, err := r.Cookie(ReaderSessionCookieName)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		return nil, ErrUnauthorized
+	}
+	var sess ReaderSession
+	if err := s.unsealPayload(c.Value, &sess); err != nil {
+		return nil, ErrUnauthorized
+	}
+	if sess.UserID == "" && sess.AccessToken == "" && sess.RefreshToken == "" {
+		return nil, ErrUnauthorized
+	}
+	return &sess, nil
+}
+
 // AuthenticateReader decrypts the reader session cookie without performing token refresh.
 func (s *Service) AuthenticateReader(r *http.Request) (*ReaderSession, error) {
 	if !s.cfg.UsesCitadel() {

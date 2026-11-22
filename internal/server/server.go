@@ -459,6 +459,9 @@ func (s *Server) handleBlogStudioShell(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	if s.adminDistSubFS != nil {
 		if data, err := fs.ReadFile(s.adminDistSubFS, "admin.html"); err == nil {
+			if s.cfg.UsesCitadel() {
+				data = renderBlogStudioHTML(data, s.authBranding(r.Context()))
+			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(data)
 			return

@@ -37,7 +37,7 @@ services:
       SITE_NAME: ${SITE_NAME:-Inkbranch}
       SITE_DESCRIPTION: ${SITE_DESCRIPTION:-Personal Knowledge System & Modern Publishing Platform}
       DATABASE_URL: postgres://${POSTGRES_USER:-inkbranch}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-inkbranch}?sslmode=disable
-      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-4}
       SESSION_SECRET: ${SESSION_SECRET:-replace-with-32-byte-random-secret}
       TRUST_PROXY: ${TRUST_PROXY:-true}
       AUTH_MODE: ${AUTH_MODE:-${CITADEL_AUTH_MODE:-local}}
@@ -46,6 +46,9 @@ services:
       CITADEL_PUBLIC_URL: ${CITADEL_PUBLIC_URL:-https://admin.crackrammer.com}
       CITADEL_INTERNAL_SECRET: ${CITADEL_INTERNAL_SECRET:-}
       CITADEL_HEADER_HMAC_SECRET: ${CITADEL_HEADER_HMAC_SECRET:-}
+      CITADEL_BRAND_NAME: ${CITADEL_BRAND_NAME:-}
+      CITADEL_REGISTRATION_POLICY: ${CITADEL_REGISTRATION_POLICY:-disabled}
+      CITADEL_SHOW_REGISTER: ${CITADEL_SHOW_REGISTER:-}
       CONTENT_DIR: /app/content
       UPLOADS_DIR: /app/uploads
       BACKUPS_DIR: /app/backups

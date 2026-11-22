@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"net/http"
@@ -12,6 +13,16 @@ import (
 	"github.com/CRACKRAMMER/Inkbranch/internal/citadel"
 	"github.com/google/uuid"
 )
+
+func (s *Server) authBranding(ctx context.Context) citadel.Branding {
+	if !s.cfg.UsesCitadel() {
+		return citadel.DefaultBranding("", s.cfg.CitadelBrandName)
+	}
+	if cit := s.auth.Citadel(); cit != nil {
+		return cit.GetBranding(ctx)
+	}
+	return citadel.DefaultBranding(s.cfg.CitadelPublicURL, s.cfg.CitadelBrandName)
+}
 
 func (s *Server) registerPublicAuthRoutes() {
 	s.router.Get("/api/v1/public/auth/login", s.handlePublicAuthLogin)
@@ -59,6 +70,15 @@ func (s *Server) handlePublicAuthLogin(w http.ResponseWriter, r *http.Request) {
 	q.Set("state", stateTok)
 	q.Set("code_challenge", auth.ComputePKCES256(verifier))
 	q.Set("code_challenge_method", "S256")
+	screenHint := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("screen_hint")))
+	prompt := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("prompt")))
+	if screenHint == "signup" || screenHint == "register" || prompt == "create" {
+		q.Set("screen_hint", "signup")
+	}
+	lang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang")))
+	if lang == "zh" || lang == "en" {
+		q.Set("lang", lang)
+	}
 
 	authorizeURL := strings.TrimRight(s.cfg.CitadelPublicURL, "/") + "/oauth/authorize?" + q.Encode()
 	http.Redirect(w, r, authorizeURL, http.StatusFound)
@@ -138,11 +158,13 @@ func (s *Server) handlePublicAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]any{
-		"authMode":         s.cfg.AuthMode,
-		"usesCitadel":      s.cfg.UsesCitadel(),
-		"citadelPublicUrl": s.cfg.CitadelPublicURL,
-		"studioUrl":        studioURL,
-		"authenticated":    false,
+		"authMode":            s.cfg.AuthMode,
+		"usesCitadel":         s.cfg.UsesCitadel(),
+		"citadelPublicUrl":    s.cfg.CitadelPublicURL,
+		"studioUrl":           studioURL,
+		"authBrand":           s.authBranding(r.Context()),
+		"registrationEnabled": s.cfg.UsesCitadel() && s.cfg.CitadelShowRegister,
+		"authenticated":       false,
 	}
 	if !s.cfg.UsesCitadel() {
 		writeJSON(w, http.StatusOK, resp)
@@ -174,12 +196,46 @@ func (s *Server) handlePublicAuthLogout(w http.ResponseWriter, r *http.Request) 
 		writeAPIError(w, http.StatusForbidden, "CSRF verification failed", "Missing or invalid Origin header.")
 		return
 	}
+	s.revokeReaderSessionTokens(r)
 	s.auth.ClearReaderSessionCookie(w, r)
-	w.Header().Set("Clear-Site-Data", `"cookies", "storage"`)
+	if !s.cfg.UsesCitadel() {
+		w.Header().Set("Clear-Site-Data", `"cookies", "storage"`)
+	}
 
 	resp := map[string]any{"ok": true}
 	if s.cfg.UsesCitadel() && strings.TrimSpace(s.cfg.CitadelPublicURL) != "" {
 		resp["citadelLogoutUrl"] = strings.TrimRight(s.cfg.CitadelPublicURL, "/") + "/oauth/logout?rd=" + url.QueryEscape(s.cfg.SiteURL)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) revokeReaderSessionTokens(r *http.Request) {
+	if !s.cfg.UsesCitadel() {
+		return
+	}
+	cit := s.auth.Citadel()
+	if cit == nil {
+		return
+	}
+	sess, err := s.auth.ReadReaderSessionRaw(r)
+	if err != nil || sess == nil {
+		return
+	}
+	if sess.AccessToken != "" {
+		cit.InvalidateTokenCache(sess.AccessToken)
+	}
+	tok := strings.TrimSpace(sess.RefreshToken)
+	hint := "refresh_token"
+	if tok == "" {
+		tok = strings.TrimSpace(sess.AccessToken)
+		hint = "access_token"
+	}
+	if tok == "" {
+		return
+	}
+	revokeCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if err := cit.RevokeOAuthToken(revokeCtx, tok, hint); err != nil && s.logger != nil {
+		s.logger.Warn("failed to revoke Citadel OAuth token on logout", "error", err)
+	}
 }

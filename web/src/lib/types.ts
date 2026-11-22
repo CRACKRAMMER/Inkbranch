@@ -1,3 +1,5 @@
+import type { AuthBrandInfo } from './authBrand'
+
 export type ContentType = 'post' | 'note' | 'project'
 export type ContentStatus = 'draft' | 'scheduled' | 'published' | 'archived' | 'unlisted'
 export type ProjectStatus = 'active' | 'maintained' | 'experiment' | 'archived'
@@ -228,6 +230,7 @@ export interface SearchResponse {
 export interface PreloadEnvelope {
   routeKind: string
   site: SiteInfo
+  authBrand?: AuthBrandInfo
   data?: unknown
 }
 

@@ -18,6 +18,8 @@ import {
   Upload,
   Webhook,
 } from 'lucide-react'
+import { AuthBrandIcon } from '../components/AuthBrandIcon'
+import { normalizeAuthBrand, readInitialAuthBrand, type AuthBrandInfo } from '../lib/authBrand'
 import {
   adminApi,
   adminBackupDownloadUrl,
@@ -846,9 +848,11 @@ export function SettingsRedirectsPanel() {
 export function TokensWebhooksPanel({
   canAdmin = true,
   citadelPublicUrl,
+  authBrand,
 }: {
   canAdmin?: boolean
   citadelPublicUrl?: string
+  authBrand?: AuthBrandInfo
 }) {
   const [tokens, setTokens] = useState<APITokenRecord[]>([])
   const [webhooks, setWebhooks] = useState<WebhookRecord[]>([])
@@ -882,26 +886,29 @@ export function TokensWebhooksPanel({
 
   const allScopes = ['admin:*', 'content:read', 'content:write', 'media:write', 'comments:moderate', 'webhooks:manage']
   const cleanCitadelUrl = citadelPublicUrl ? citadelPublicUrl.replace(/\/$/, '') : ''
+  const resolvedBrand = normalizeAuthBrand(authBrand ?? readInitialAuthBrand())
+  const brandName = resolvedBrand.name
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <section className="editorial-card space-y-4 p-5 lg:col-span-6">
         <PanelHeader
           title="Personal Access Tokens (CLI / MCP)"
-          subtitle="支持 Citadel 统一签发的 `cit_pat_*` 令牌与 Inkbranch 兼容 `ibr_pat_*` 令牌"
+          subtitle={`支持 ${brandName} 统一签发的 \`cit_pat_*\` 令牌与 Inkbranch 兼容 \`ibr_pat_*\` 令牌`}
         />
         <FeedbackBanner message={msg} error={err} />
 
         {cleanCitadelUrl && (
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2.5 text-xs text-[var(--text-secondary)]">
-            <span>推荐使用 Citadel 签发跨应用统一的 `cit_pat_*`：</span>
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2.5 text-xs text-[var(--text-secondary)]">
+            <AuthBrandIcon brand={resolvedBrand} variant="color" size={14} />
+            <span>推荐使用 {brandName} 签发跨应用统一的 `cit_pat_*`：</span>
             <a
               href={`${cleanCitadelUrl}/security`}
               target="_blank"
               rel="noopener noreferrer"
               className="font-semibold text-[var(--accent)] hover:underline"
             >
-              前往 Citadel 安全中心 →
+              前往 {brandName} 安全中心 →
             </a>
           </div>
         )}
@@ -1087,7 +1094,7 @@ export function TokensWebhooksPanel({
   )
 }
 
-export function SecurityBackupsPanel() {
+export function SecurityBackupsPanel({ authBrand }: { authBrand?: AuthBrandInfo } = {}) {
   const [totpEnabled, setTotpEnabled] = useState(false)
   const [recoveryLeft, setRecoveryLeft] = useState(0)
   const [passkeys, setPasskeys] = useState<PasskeyRecord[]>([])
@@ -1095,6 +1102,9 @@ export function SecurityBackupsPanel() {
   const [currentSessId, setCurrentSessId] = useState('')
   const [managedByCitadel, setManagedByCitadel] = useState(false)
   const [citadelSecurityUrl, setCitadelSecurityUrl] = useState('')
+  const [resolvedBrand, setResolvedBrand] = useState<AuthBrandInfo>(() =>
+    normalizeAuthBrand(authBrand ?? readInitialAuthBrand()),
+  )
   const [backups, setBackups] = useState<BackupRecord[]>([])
 
   const [curPass, setCurPass] = useState('')
@@ -1117,6 +1127,9 @@ export function SecurityBackupsPanel() {
       setCurrentSessId(sec.currentSessionId)
       setManagedByCitadel(Boolean(sec.managedByCitadel))
       setCitadelSecurityUrl(sec.citadelSecurityUrl ?? '')
+      if (sec.authBrand) {
+        setResolvedBrand(normalizeAuthBrand(sec.authBrand))
+      }
       setBackups(bk.items ?? [])
     } catch (e) {
       setErr(e instanceof Error ? e.message : '加载安全与备份数据失败')
@@ -1127,14 +1140,16 @@ export function SecurityBackupsPanel() {
     void load()
   }, [load])
 
+  const brandName = resolvedBrand.name
+
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <section className="editorial-card space-y-5 p-5 lg:col-span-6">
         <PanelHeader
-          title={managedByCitadel ? 'Citadel 统一安全中心' : '账户安全 · Passkey / TOTP / 会话'}
+          title={managedByCitadel ? `${brandName} 统一安全中心` : '账户安全 · Passkey / TOTP / 会话'}
           subtitle={
             managedByCitadel
-              ? '身份认证、双步验证、Passkey 与会话已由 Citadel 统一托管'
+              ? `身份认证、双步验证、Passkey 与会话已由 ${brandName} 统一托管`
               : 'Argon2id 密码哈希 + WebAuthn 无密码通行密钥'
           }
         />
@@ -1143,16 +1158,16 @@ export function SecurityBackupsPanel() {
         {managedByCitadel ? (
           <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-4 text-xs">
             <p className="leading-relaxed text-[var(--text-secondary)]">
-              当前 Studio 运行在 Citadel SSO 认证体系下。为避免凭据分裂，密码修改、TOTP 双步验证、WebAuthn Passkey 绑定以及活跃会话下线已集中至 Citadel 安全中心管理。
+              当前 Studio 运行在 {brandName} SSO 认证体系下。为避免凭据分裂，密码修改、TOTP 双步验证、WebAuthn Passkey 绑定以及活跃会话下线已集中至 {brandName} 安全中心管理。
             </p>
             <a
-              href={citadelSecurityUrl || 'https://admin.crackrammer.com/security'}
+              href={citadelSecurityUrl || '/security'}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-[var(--accent-ink)]"
             >
-              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-              前往 Citadel 安全中心管理
+              <AuthBrandIcon brand={resolvedBrand} variant="mono" size={14} />
+              <span>前往 {brandName} 安全中心管理</span>
             </a>
           </div>
         ) : (

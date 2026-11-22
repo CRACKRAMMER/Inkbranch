@@ -1,3 +1,4 @@
+import type { AuthBrandInfo } from '../lib/authBrand'
 import type { ContentDetail, ContentSummary, ContentType, Heading } from '../lib/types'
 
 let csrfTokenMemory = ''
@@ -108,6 +109,7 @@ export interface AuthMeResponse {
   scopes?: string[]
   siteUrl?: string
   citadelPublicUrl?: string
+  authBrand?: AuthBrandInfo
   user?: AdminUser
   csrfToken?: string
   totpEnabled?: boolean
@@ -669,6 +671,7 @@ export const adminApi = {
       currentSessionId: string
       managedByCitadel?: boolean
       citadelSecurityUrl?: string
+      authBrand?: AuthBrandInfo
     }>('/api/v1/admin/security'),
   changePassword: (currentPassword: string, newPassword: string) =>
     adminRequest<{ ok: boolean }>('/api/v1/admin/security/password', {

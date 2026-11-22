@@ -545,12 +545,14 @@ func runServe(args []string) int {
 	authSvc := auth.NewService(cfg, stateStore)
 	if cfg.UsesCitadel() {
 		citClient := citadel.NewClient(citadel.Config{
-			AppID:          cfg.CitadelAppID,
-			InternalURL:    cfg.CitadelInternalURL,
-			PublicURL:      cfg.CitadelPublicURL,
-			InternalSecret: cfg.CitadelInternalSecret,
-			SiteURL:        cfg.SiteURL,
-			UpstreamURL:    "http://127.0.0.1:3000",
+			AppID:              cfg.CitadelAppID,
+			InternalURL:        cfg.CitadelInternalURL,
+			PublicURL:          cfg.CitadelPublicURL,
+			InternalSecret:     cfg.CitadelInternalSecret,
+			SiteURL:            cfg.SiteURL,
+			UpstreamURL:        "http://127.0.0.1:3000",
+			RegistrationPolicy: cfg.CitadelRegistrationPolicy,
+			BrandNameOverride:  cfg.CitadelBrandName,
 		}, logger)
 		authSvc.SetCitadel(citClient)
 		citClient.StartAutoRegister(ctx)

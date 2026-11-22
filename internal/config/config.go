@@ -44,12 +44,15 @@ type Config struct {
 	AdminPasswordFile  string
 
 	// Citadel unified identity & ForwardAuth integration
-	AuthMode                string // "local", "hybrid", or "citadel_only"
-	CitadelAppID            string
-	CitadelInternalURL      string
-	CitadelPublicURL        string
-	CitadelInternalSecret   string
-	CitadelHeaderHMACSecret string
+	AuthMode                  string // "local", "hybrid", or "citadel_only"
+	CitadelAppID              string
+	CitadelInternalURL        string
+	CitadelPublicURL          string
+	CitadelInternalSecret     string
+	CitadelHeaderHMACSecret   string
+	CitadelBrandName          string // Optional override; empty dynamically loads Citadel /api/v1/public/branding (fallback: Citadel)
+	CitadelRegistrationPolicy string // "disabled" (default) or "open"
+	CitadelShowRegister       bool   // Whether to surface explicit reader sign-up buttons via ?screen_hint=signup
 
 	secretOnce sync.Once
 	secretKey  []byte
@@ -81,9 +84,9 @@ func Load() (*Config, error) {
 		SiteURL:                 strings.TrimRight(getEnvOr("SITE_URL", "http://localhost:3000"), "/"),
 		SiteName:                getEnvOr("SITE_NAME", "Inkbranch"),
 		SiteDescription:         getEnvOr("SITE_DESCRIPTION", "Personal Knowledge System & Modern Publishing Platform"),
-		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		DatabasePoolMax:         int32(getEnvInt("DATABASE_POOL_MAX", 10)),
-		SessionSecret:           strings.TrimSpace(os.Getenv("SESSION_SECRET")),
+		DatabaseURL:               strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		DatabasePoolMax:           int32(getEnvInt("DATABASE_POOL_MAX", 4)),
+		SessionSecret:             strings.TrimSpace(os.Getenv("SESSION_SECRET")),
 		TrustProxy:              getEnvBool("TRUST_PROXY", true),
 		ContentDir:              getEnvOr("CONTENT_DIR", "./content"),
 		UploadsDir:              getEnvOr("UPLOADS_DIR", "./uploads"),
@@ -106,12 +109,15 @@ func Load() (*Config, error) {
 		AdminName:               getEnvOr("ADMIN_NAME", "CRACKRAMMER"),
 		AdminInitPassword:       firstNonEmptyEnv("ADMIN_INITIAL_PASSWORD", "ADMIN_PASSWORD"),
 		AdminPasswordFile:       getEnvOr("ADMIN_INITIAL_PASSWORD_FILE", "./.inkbranch-initial-admin-password"),
-		AuthMode:                strings.ToLower(rawAuthMode),
-		CitadelAppID:            getEnvOr("CITADEL_APP_ID", "inkbranch"),
-		CitadelInternalURL:      strings.TrimRight(getEnvOr("CITADEL_INTERNAL_URL", "http://127.0.0.1:8082"), "/"),
-		CitadelPublicURL:        strings.TrimRight(getEnvOr("CITADEL_PUBLIC_URL", "https://admin.crackrammer.com"), "/"),
-		CitadelInternalSecret:   citadelInternalSecret,
-		CitadelHeaderHMACSecret: citadelHeaderSecret,
+		AuthMode:                  strings.ToLower(rawAuthMode),
+		CitadelAppID:              getEnvOr("CITADEL_APP_ID", "inkbranch"),
+		CitadelInternalURL:        strings.TrimRight(getEnvOr("CITADEL_INTERNAL_URL", "http://127.0.0.1:8082"), "/"),
+		CitadelPublicURL:          strings.TrimRight(getEnvOr("CITADEL_PUBLIC_URL", "https://admin.crackrammer.com"), "/"),
+		CitadelInternalSecret:     citadelInternalSecret,
+		CitadelHeaderHMACSecret:   citadelHeaderSecret,
+		CitadelBrandName:          strings.TrimSpace(os.Getenv("CITADEL_BRAND_NAME")),
+		CitadelRegistrationPolicy: strings.ToLower(getEnvOr("CITADEL_REGISTRATION_POLICY", "disabled")),
+		CitadelShowRegister:       getEnvBool("CITADEL_SHOW_REGISTER", strings.EqualFold(getEnvOr("CITADEL_REGISTRATION_POLICY", "disabled"), "open")),
 	}
 
 	if cfg.Port <= 0 || cfg.Port > 65535 {
@@ -156,6 +162,14 @@ func (c *Config) Validate() error {
 		c.CitadelPublicURL = "https://admin.crackrammer.com"
 	} else {
 		c.CitadelPublicURL = strings.TrimRight(strings.TrimSpace(c.CitadelPublicURL), "/")
+	}
+	c.CitadelBrandName = strings.TrimSpace(c.CitadelBrandName)
+	c.CitadelRegistrationPolicy = strings.ToLower(strings.TrimSpace(c.CitadelRegistrationPolicy))
+	if c.CitadelRegistrationPolicy == "" {
+		c.CitadelRegistrationPolicy = "disabled"
+	}
+	if c.CitadelRegistrationPolicy != "disabled" && c.CitadelRegistrationPolicy != "open" {
+		return fmt.Errorf("invalid CITADEL_REGISTRATION_POLICY %q (must be disabled or open)", c.CitadelRegistrationPolicy)
 	}
 	if c.AuthMode == AuthModeHybrid || c.AuthMode == AuthModeCitadelOnly {
 		if strings.TrimSpace(c.CitadelHeaderHMACSecret) == "" {

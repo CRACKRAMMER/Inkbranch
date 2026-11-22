@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	stdhtml "html"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/CRACKRAMMER/Inkbranch/internal/citadel"
 	"github.com/CRACKRAMMER/Inkbranch/internal/content"
 	"github.com/CRACKRAMMER/Inkbranch/internal/graph"
 )
@@ -32,9 +34,10 @@ type hreflangEntry struct {
 }
 
 type preloadEnvelope struct {
-	RouteKind string `json:"routeKind"`
-	Site      SiteInfo `json:"site"`
-	Data      any    `json:"data,omitempty"`
+	RouteKind string            `json:"routeKind"`
+	Site      SiteInfo          `json:"site"`
+	AuthBrand *citadel.Branding `json:"authBrand,omitempty"`
+	Data      any               `json:"data,omitempty"`
 }
 
 func (s *Server) registerPageRoutes() {
@@ -300,6 +303,10 @@ func (s *Server) serveShellHTML(w http.ResponseWriter, status int, seo pageSEO, 
 	for k, v := range extraHeaders {
 		w.Header().Set(k, v)
 	}
+	if s.cfg.UsesCitadel() && preload.AuthBrand == nil {
+		b := s.authBranding(context.Background())
+		preload.AuthBrand = &b
+	}
 
 	headHTML := s.renderSEOHead(seo)
 	preloadScript := renderPreloadScript(preload)
@@ -376,6 +383,36 @@ func renderPreloadScript(preload preloadEnvelope) string {
 		return ""
 	}
 	return `<script>window.__INKBRANCH_DATA__ = ` + string(raw) + `;</script>`
+}
+
+func renderBlogStudioHTML(rawHTML []byte, brand citadel.Branding) []byte {
+	htmlStr := string(rawHTML)
+	if fav := strings.TrimSpace(brand.FaviconURL); fav != "" {
+		escFav := stdhtml.EscapeString(fav)
+		htmlStr = strings.Replace(
+			htmlStr,
+			`<link rel="icon" type="image/svg+xml" href="/blog/favicon.svg" />`,
+			`<link rel="icon" type="image/svg+xml" href="`+escFav+`" />`,
+			1,
+		)
+		htmlStr = strings.Replace(
+			htmlStr,
+			`    <link rel="icon" type="image/x-icon" href="/blog/favicon.ico" />`+"\n",
+			"",
+			1,
+		)
+		htmlStr = strings.Replace(
+			htmlStr,
+			`<link rel="icon" type="image/x-icon" href="/blog/favicon.ico" />`,
+			"",
+			1,
+		)
+	}
+	if rawJSON, err := marshalScriptSafeJSON(brand); err == nil {
+		scriptTag := `    <script id="inkbranch-auth-branding" type="application/json">` + string(rawJSON) + `</script>` + "\n</head>"
+		htmlStr = strings.Replace(htmlStr, "</head>", scriptTag, 1)
+	}
+	return []byte(htmlStr)
 }
 
 func marshalScriptSafeJSON(v any) ([]byte, error) {

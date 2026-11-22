@@ -47,10 +47,13 @@ type citadelIntegrationHarness struct {
 	citClient    *citadel.Client
 	mockCitadel  *httptest.Server
 	uploadsDir   string
-	regMu        sync.Mutex
-	lastRegister *citadel.RegisterPayload
-	editorUUID   string
-	readerUUID   string
+	regMu          sync.Mutex
+	lastRegister   *citadel.RegisterPayload
+	revokedTokens  []map[string]string
+	brandingCalls  int
+	brandingName   string
+	editorUUID     string
+	readerUUID     string
 }
 
 func newCitadelIntegrationHarness(t *testing.T, authMode string) *citadelIntegrationHarness {
@@ -105,13 +108,41 @@ Draft body.
 	}
 
 	h := &citadelIntegrationHarness{
-		t:          t,
-		uploadsDir: uploadsDir,
-		editorUUID: uuid.NewString(),
-		readerUUID: uuid.NewString(),
+		t:            t,
+		uploadsDir:   uploadsDir,
+		brandingName: "OrbitalGate",
+		editorUUID:   uuid.NewString(),
+		readerUUID:   uuid.NewString(),
 	}
 
 	h.mockCitadel = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/public/branding":
+			h.regMu.Lock()
+			h.brandingCalls++
+			bName := h.brandingName
+			h.regMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":        bName,
+				"mark":        "",
+				"logo_url":    "",
+				"icon_url":    "https://admin.crackrammer.com/brand/icon.svg",
+				"favicon_url": "https://admin.crackrammer.com/favicon.svg",
+				"subtitle":    "Unified Single Sign-On Gate",
+			})
+			return
+		case "/oauth/revoke":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			h.regMu.Lock()
+			h.revokedTokens = append(h.revokedTokens, body)
+			h.regMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"revoked": true})
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+intTestInternalSecret {
 			http.Error(w, "unauthorized internal request", http.StatusUnauthorized)
 			return
@@ -672,16 +703,115 @@ func TestCitadelPublicReaderPKCEAndAuthenticatedComments(t *testing.T) {
 		t.Fatalf("banned reader POST /api/v1/comments expected 401, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Public reader logout clears cookie and emits Clear-Site-Data + citadelLogoutUrl.
+	// 5. Public reader logout revokes OAuth token via RFC 7009 /oauth/revoke, clears cookie,
+	// omits Clear-Site-Data in Citadel mode, and returns citadelLogoutUrl.
 	recLogout := h.doRequest(http.MethodPost, "/api/v1/public/auth/logout", nil, []*http.Cookie{readerCookie}, blogOrigin)
 	if recLogout.Code != http.StatusOK {
 		t.Fatalf("POST /api/v1/public/auth/logout expected 200, got %d", recLogout.Code)
 	}
-	if recLogout.Header().Get("Clear-Site-Data") != `"cookies", "storage"` {
-		t.Fatalf("expected Clear-Site-Data header, got %q", recLogout.Header().Get("Clear-Site-Data"))
+	if recLogout.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("expected no Clear-Site-Data header in Citadel mode, got %q", recLogout.Header().Get("Clear-Site-Data"))
 	}
 	if !strings.Contains(recLogout.Body.String(), "citadelLogoutUrl") {
 		t.Fatalf("expected citadelLogoutUrl in logout response, got %s", recLogout.Body.String())
+	}
+	h.regMu.Lock()
+	revoked := append([]map[string]string(nil), h.revokedTokens...)
+	h.regMu.Unlock()
+	if len(revoked) != 1 || revoked[0]["token"] != "cit_rt_editor" || revoked[0]["token_type_hint"] != "refresh_token" || revoked[0]["client_id"] != "cit_app_inkbranch" {
+		t.Fatalf("expected RFC 7009 /oauth/revoke for cit_rt_editor, got %+v", revoked)
+	}
+}
+
+func TestCitadelDynamicBrandingRegistrationHintsAndLogoutHardening(t *testing.T) {
+	h := newCitadelIntegrationHarness(t, config.AuthModeCitadelOnly)
+
+	// 1. RegisterApp sends registration_policy="disabled" and preserve_policy=true.
+	if _, err := h.citClient.RegisterApp(context.Background()); err != nil {
+		t.Fatalf("RegisterApp failed: %v", err)
+	}
+	h.regMu.Lock()
+	reg := h.lastRegister
+	h.regMu.Unlock()
+	if reg == nil || reg.RegistrationPolicy != "disabled" || reg.PreservePolicy == nil || !*reg.PreservePolicy {
+		t.Fatalf("expected registration_policy=disabled & preserve_policy=true, got %+v", reg)
+	}
+
+	// 2. Public /api/v1/public/auth/me exposes cached dynamic branding and registrationEnabled=false.
+	recPublicMe := h.doRequest(http.MethodGet, "/api/v1/public/auth/me", nil, nil, nil)
+	if recPublicMe.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/public/auth/me expected 200, got %d", recPublicMe.Code)
+	}
+	var pubMe struct {
+		RegistrationEnabled bool             `json:"registrationEnabled"`
+		AuthBrand           citadel.Branding `json:"authBrand"`
+	}
+	if err := json.Unmarshal(recPublicMe.Body.Bytes(), &pubMe); err != nil {
+		t.Fatalf("decode /public/auth/me: %v", err)
+	}
+	if pubMe.RegistrationEnabled {
+		t.Fatalf("expected registrationEnabled=false by default")
+	}
+	if pubMe.AuthBrand.Name != "OrbitalGate" ||
+		pubMe.AuthBrand.IconURL != "https://admin.crackrammer.com/brand/icon.svg" ||
+		pubMe.AuthBrand.IconMonoURL != "https://admin.crackrammer.com/brand/icon-mono.svg" ||
+		pubMe.AuthBrand.FaviconURL != "https://admin.crackrammer.com/favicon.svg" {
+		t.Fatalf("unexpected public authBrand: %+v", pubMe.AuthBrand)
+	}
+
+	// 3. Public homepage SSR preload embeds authBrand without an extra Citadel branding call (cached).
+	recHome := h.doRequest(http.MethodGet, "/", nil, nil, nil)
+	if recHome.Code != http.StatusOK || !strings.Contains(recHome.Body.String(), `"OrbitalGate"`) {
+		t.Fatalf("expected homepage SSR preload to include dynamic authBrand, status=%d", recHome.Code)
+	}
+
+	// 4. Studio /blog/ HTML injects inkbranch-auth-branding JSON and swaps favicon to Citadel's adaptive SVG.
+	recStudio := h.doRequest(http.MethodGet, "/blog/", nil, nil, nil)
+	studioBody := recStudio.Body.String()
+	if recStudio.Code != http.StatusOK ||
+		!strings.Contains(studioBody, `id="inkbranch-auth-branding"`) ||
+		!strings.Contains(studioBody, `"OrbitalGate"`) ||
+		!strings.Contains(studioBody, `href="https://admin.crackrammer.com/favicon.svg"`) {
+		t.Fatalf("expected /blog/ HTML to inject branding JSON and adaptive favicon, status=%d body=%s", recStudio.Code, studioBody)
+	}
+	h.regMu.Lock()
+	calls := h.brandingCalls
+	h.regMu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected branding endpoint to be cached (1 call), got %d", calls)
+	}
+
+	// 5. /api/v1/public/auth/login forwards screen_hint=signup (and prompt=create) plus lang.
+	recSignup := h.doRequest(http.MethodGet, "/api/v1/public/auth/login?screen_hint=signup&lang=en&rd=/posts", nil, nil, nil)
+	if recSignup.Code != http.StatusFound {
+		t.Fatalf("expected 302 for signup login, got %d", recSignup.Code)
+	}
+	signupLoc, err := url.Parse(recSignup.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse signup location: %v", err)
+	}
+	if signupLoc.Query().Get("screen_hint") != "signup" || signupLoc.Query().Get("lang") != "en" {
+		t.Fatalf("expected screen_hint=signup and lang=en forwarded, got %s", signupLoc.RawQuery)
+	}
+
+	recPrompt := h.doRequest(http.MethodGet, "/api/v1/public/auth/login?prompt=create&rd=/", nil, nil, nil)
+	promptLoc, _ := url.Parse(recPrompt.Header().Get("Location"))
+	if promptLoc == nil || promptLoc.Query().Get("screen_hint") != "signup" {
+		t.Fatalf("expected prompt=create to normalize to screen_hint=signup, got %v", promptLoc)
+	}
+
+	// 6. Studio ForwardAuth /blog/api/v1/auth/logout omits Clear-Site-Data so citadel_sid survives to /oauth/logout.
+	adminHeaders := forwardAuthHeaders(h.editorUUID, "editor@example.com", "super_admin", "admin", "admin:*")
+	adminHeaders["Origin"] = "https://admin.crackrammer.com"
+	recAdminLogout := h.doRequest(http.MethodPost, "/blog/api/v1/auth/logout", nil, nil, adminHeaders)
+	if recAdminLogout.Code != http.StatusOK {
+		t.Fatalf("POST /blog/api/v1/auth/logout expected 200, got %d body=%s", recAdminLogout.Code, recAdminLogout.Body.String())
+	}
+	if recAdminLogout.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("expected no Clear-Site-Data on Citadel Studio logout, got %q", recAdminLogout.Header().Get("Clear-Site-Data"))
+	}
+	if !strings.Contains(recAdminLogout.Body.String(), "/oauth/logout?rd=") {
+		t.Fatalf("expected citadelLogoutUrl in Studio logout response, got %s", recAdminLogout.Body.String())
 	}
 }
 
@@ -690,6 +820,9 @@ func TestConfigCitadelAuthModeAlias(t *testing.T) {
 	t.Setenv("CITADEL_AUTH_MODE", "citadel_only")
 	t.Setenv("CITADEL_INTERNAL_SECRET", intTestInternalSecret)
 	t.Setenv("CITADEL_HEADER_HMAC_SECRET", intTestHMACSecret)
+	t.Setenv("DATABASE_POOL_MAX", "")
+	t.Setenv("CITADEL_REGISTRATION_POLICY", "")
+	t.Setenv("CITADEL_SHOW_REGISTER", "")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -698,13 +831,28 @@ func TestConfigCitadelAuthModeAlias(t *testing.T) {
 	if cfg.AuthMode != config.AuthModeCitadelOnly {
 		t.Fatalf("expected AuthMode=%q via CITADEL_AUTH_MODE alias, got %q", config.AuthModeCitadelOnly, cfg.AuthMode)
 	}
+	if cfg.DatabasePoolMax != 4 {
+		t.Fatalf("expected default DatabasePoolMax=4 for 2GB host guardrail, got %d", cfg.DatabasePoolMax)
+	}
+	if cfg.CitadelRegistrationPolicy != "disabled" || cfg.CitadelShowRegister {
+		t.Fatalf("expected default registrationPolicy=disabled & showRegister=false, got policy=%q show=%v", cfg.CitadelRegistrationPolicy, cfg.CitadelShowRegister)
+	}
 
 	t.Setenv("AUTH_MODE", "hybrid")
+	t.Setenv("CITADEL_REGISTRATION_POLICY", "open")
 	cfg2, err := config.Load()
 	if err != nil {
 		t.Fatalf("config.Load with AUTH_MODE override failed: %v", err)
 	}
 	if cfg2.AuthMode != config.AuthModeHybrid {
 		t.Fatalf("expected AUTH_MODE to take precedence over CITADEL_AUTH_MODE, got %q", cfg2.AuthMode)
+	}
+	if cfg2.CitadelRegistrationPolicy != "open" || !cfg2.CitadelShowRegister {
+		t.Fatalf("expected open policy to enable showRegister by default, got policy=%q show=%v", cfg2.CitadelRegistrationPolicy, cfg2.CitadelShowRegister)
+	}
+
+	t.Setenv("CITADEL_REGISTRATION_POLICY", "bogus")
+	if _, err := config.Load(); err == nil {
+		t.Fatalf("expected invalid CITADEL_REGISTRATION_POLICY to fail config.Load")
 	}
 }

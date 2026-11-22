@@ -2,9 +2,16 @@ import { useId, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, CornerDownRight, MessageSquare, ShieldCheck } from 'lucide-react'
 import { APIError, getComments, postComment } from '../lib/api'
+import { normalizeAuthBrand, readInitialAuthBrand } from '../lib/authBrand'
 import { formatDateISO } from '../lib/format'
-import { buildPublicLoginUrl, logoutPublicReader, usePublicAuth } from '../lib/publicAuth'
+import {
+  buildPublicLoginUrl,
+  buildPublicRegisterUrl,
+  logoutPublicReader,
+  usePublicAuth,
+} from '../lib/publicAuth'
 import type { CommentNode, ContentType } from '../lib/types'
+import { AuthBrandIcon } from './AuthBrandIcon'
 
 interface CommentsSectionProps {
   contentType: ContentType
@@ -110,6 +117,8 @@ export function CommentsSection({
   const errorId = useId()
   const { data: authMe, isLoading: authLoading } = usePublicAuth()
   const requiresCitadel = Boolean(authMe?.usesCitadel)
+  const authBrand = normalizeAuthBrand(authMe?.authBrand ?? readInitialAuthBrand())
+  const authBrandName = authBrand.name
 
   const { data } = useQuery({
     queryKey: ['comments', contentType, slug],
@@ -166,7 +175,7 @@ export function CommentsSection({
         return
       }
     } else if (!authMe?.authenticated || !authMe.user) {
-      setFormError('请先使用 Citadel 账号登录后再发表评论')
+      setFormError(`请先登录 ${authBrandName} 账号后再发表评论`)
       return
     }
     if (!bodyMarkdown.trim()) {
@@ -257,19 +266,29 @@ export function CommentsSection({
           <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-4">
             <div className="space-y-1">
               <p className="text-sm font-semibold text-[var(--text-primary)]">
-                请先使用 Citadel 账号登录后发表评论
+                请先登录 {authBrandName} 账号后发表评论
               </p>
               <p className="text-xs text-[var(--text-secondary)]">
-                登录后将自动绑定你的 Citadel 身份与邮箱通知设置，评论后将直接跳转回此处。
+                登录后将自动绑定你的 {authBrandName} 身份与邮箱通知设置，评论后将直接跳转回此处。
               </p>
             </div>
-            <a
-              href={buildPublicLoginUrl(loginReturnTarget)}
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
-            >
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              使用 Citadel 登录并评论
-            </a>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={buildPublicLoginUrl(loginReturnTarget)}
+                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+              >
+                <AuthBrandIcon brand={authBrand} variant="mono" size={16} />
+                <span>登录 {authBrandName} 并评论</span>
+              </a>
+              {authMe?.registrationEnabled && (
+                <a
+                  href={buildPublicRegisterUrl(loginReturnTarget)}
+                  className="inline-flex min-h-10 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  注册 {authBrandName}
+                </a>
+              )}
+            </div>
           </div>
         ) : (
         <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-4">

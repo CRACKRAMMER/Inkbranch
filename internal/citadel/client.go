@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -18,17 +19,21 @@ import (
 const (
 	defaultIntrospectTTL    = 15 * time.Second
 	maxIntrospectCacheItems = 512
+	defaultBrandingTTL      = 60 * time.Second
+	fallbackBrandingTTL     = 15 * time.Second
 )
 
 // Config holds the settings required for Inkbranch to communicate with Citadel.
 type Config struct {
-	AppID          string
-	InternalURL    string
-	PublicURL      string
-	InternalSecret string
-	SiteURL        string
-	UpstreamURL    string
-	HTTPClient     *http.Client
+	AppID              string
+	InternalURL        string
+	PublicURL          string
+	InternalSecret     string
+	SiteURL            string
+	UpstreamURL        string
+	RegistrationPolicy string
+	BrandNameOverride  string
+	HTTPClient         *http.Client
 }
 
 // RoleDefinition matches Citadel's /internal/v1/apps/register defined_roles element.
@@ -50,6 +55,7 @@ type RegisterPayload struct {
 	UpstreamURL            string           `json:"upstream_url"`
 	HealthURL              string           `json:"health_url"`
 	LoginPolicy            string           `json:"login_policy"`
+	RegistrationPolicy     string           `json:"registration_policy,omitempty"`
 	LegacyTokenPassthrough bool             `json:"legacy_token_passthrough"`
 	PreservePolicy         *bool            `json:"preserve_policy,omitempty"`
 	OAuthRedirectURIs      []string         `json:"oauth_redirect_uris"`
@@ -58,10 +64,31 @@ type RegisterPayload struct {
 
 // RegisterResponse is Citadel's response to POST /internal/v1/apps/register.
 type RegisterResponse struct {
-	AppID         string `json:"app_id"`
-	OAuthClientID string `json:"oauth_client_id"`
-	LoginPolicy   string `json:"login_policy"`
-	RegisteredAt  string `json:"registered_at"`
+	AppID              string `json:"app_id"`
+	OAuthClientID      string `json:"oauth_client_id"`
+	LoginPolicy        string `json:"login_policy"`
+	RegistrationPolicy string `json:"registration_policy,omitempty"`
+	RegisteredAt       string `json:"registered_at"`
+}
+
+// Branding describes the active identity provider white-label branding and Orbital Ring icons.
+type Branding struct {
+	Name        string `json:"name"`
+	Mark        string `json:"mark,omitempty"`
+	LogoURL     string `json:"logoUrl,omitempty"`
+	IconURL     string `json:"iconUrl,omitempty"`
+	IconMonoURL string `json:"iconMonoUrl,omitempty"`
+	FaviconURL  string `json:"faviconUrl,omitempty"`
+	Subtitle    string `json:"subtitle,omitempty"`
+}
+
+type publicBrandingWire struct {
+	Name       string `json:"name"`
+	Mark       string `json:"mark"`
+	LogoURL    string `json:"logo_url"`
+	IconURL    string `json:"icon_url"`
+	FaviconURL string `json:"favicon_url"`
+	Subtitle   string `json:"subtitle"`
 }
 
 // UserInfo represents a Citadel identity returned by introspection or OAuth token exchange.
@@ -122,17 +149,23 @@ type cachedIntrospection struct {
 
 // Client handles backend-to-backend integration with Citadel.
 type Client struct {
-	appID          string
-	internalURL    string
-	publicURL      string
-	internalSecret string
-	siteURL        string
-	upstreamURL    string
-	httpClient     *http.Client
-	logger         *slog.Logger
+	appID              string
+	internalURL        string
+	publicURL          string
+	internalSecret     string
+	siteURL            string
+	upstreamURL        string
+	registrationPolicy string
+	brandNameOverride  string
+	httpClient         *http.Client
+	logger             *slog.Logger
 
 	cacheMu         sync.RWMutex
 	introspectCache map[string]cachedIntrospection
+
+	brandMu          sync.RWMutex
+	brandCache       Branding
+	brandCachedUntil time.Time
 }
 
 // NewClient creates a new Citadel backend client.
@@ -149,6 +182,10 @@ func NewClient(cfg Config, logger *slog.Logger) *Client {
 	if upstreamURL == "" {
 		upstreamURL = "http://127.0.0.1:3000"
 	}
+	regPolicy := strings.ToLower(strings.TrimSpace(cfg.RegistrationPolicy))
+	if regPolicy != "open" {
+		regPolicy = "disabled"
+	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 8 * time.Second}
@@ -157,15 +194,17 @@ func NewClient(cfg Config, logger *slog.Logger) *Client {
 		logger = slog.Default()
 	}
 	return &Client{
-		appID:           appID,
-		internalURL:     strings.TrimRight(strings.TrimSpace(cfg.InternalURL), "/"),
-		publicURL:       strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
-		internalSecret:  strings.TrimSpace(cfg.InternalSecret),
-		siteURL:         siteURL,
-		upstreamURL:     upstreamURL,
-		httpClient:      httpClient,
-		logger:          logger,
-		introspectCache: make(map[string]cachedIntrospection),
+		appID:              appID,
+		internalURL:        strings.TrimRight(strings.TrimSpace(cfg.InternalURL), "/"),
+		publicURL:          strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
+		internalSecret:     strings.TrimSpace(cfg.InternalSecret),
+		siteURL:            siteURL,
+		upstreamURL:        upstreamURL,
+		registrationPolicy: regPolicy,
+		brandNameOverride:  strings.TrimSpace(cfg.BrandNameOverride),
+		httpClient:         httpClient,
+		logger:             logger,
+		introspectCache:    make(map[string]cachedIntrospection),
 	}
 }
 
@@ -226,6 +265,7 @@ func (c *Client) RegisterApp(ctx context.Context) (*RegisterResponse, error) {
 		UpstreamURL:            c.upstreamURL,
 		HealthURL:              c.upstreamURL + "/api/health",
 		LoginPolicy:            "open",
+		RegistrationPolicy:     c.registrationPolicy,
 		LegacyTokenPassthrough: true,
 		PreservePolicy:         &preservePolicy,
 		OAuthRedirectURIs:      []string{c.siteURL + "/api/v1/public/auth/callback"},
@@ -257,6 +297,10 @@ func (c *Client) StartAutoRegister(ctx context.Context) {
 					"oauth_client_id", res.OAuthClientID,
 					"login_policy", res.LoginPolicy,
 				)
+				warmCtx, warmCancel := context.WithTimeout(ctx, 3*time.Second)
+				brand := c.GetBranding(warmCtx)
+				warmCancel()
+				c.logger.Info("loaded Citadel public branding", "brand_name", brand.Name)
 				return
 			}
 			c.logger.Warn("citadel app registration attempt failed; retrying",
@@ -383,6 +427,167 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, refreshToken string) (*O
 		return nil, err
 	}
 	return &out, nil
+}
+
+// RevokeOAuthToken revokes a Citadel OAuth2 access or refresh token via RFC 7009 POST /oauth/revoke.
+func (c *Client) RevokeOAuthToken(ctx context.Context, rawToken, tokenTypeHint string) error {
+	if c == nil {
+		return nil
+	}
+	tok := strings.TrimSpace(rawToken)
+	if tok == "" {
+		return nil
+	}
+	c.InvalidateTokenCache(tok)
+
+	payload := map[string]string{
+		"token":     tok,
+		"client_id": c.OAuthClientID(),
+	}
+	if hint := strings.TrimSpace(tokenTypeHint); hint != "" {
+		payload["token_type_hint"] = hint
+	}
+	return c.doInternalJSON(ctx, http.MethodPost, "/oauth/revoke", payload, false, nil)
+}
+
+// DefaultBranding builds safe default Citadel branding (zero hardcoded production brand names).
+func DefaultBranding(publicURL, brandNameOverride string) Branding {
+	base := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	name := strings.TrimSpace(brandNameOverride)
+	if name == "" {
+		name = "Citadel"
+	}
+	b := Branding{
+		Name:     name,
+		Subtitle: "Single Sign-On Gate",
+	}
+	if base != "" {
+		b.IconURL = base + "/brand/icon.svg"
+		b.IconMonoURL = base + "/brand/icon-mono.svg"
+		b.FaviconURL = base + "/favicon.svg"
+	}
+	return b
+}
+
+// GetBranding fetches Citadel's live white-label branding from GET /api/v1/public/branding
+// with a 60s in-memory cache and safe fallback to DefaultBranding.
+func (c *Client) GetBranding(ctx context.Context) Branding {
+	if c == nil {
+		return DefaultBranding("", "")
+	}
+	now := time.Now().UTC()
+
+	c.brandMu.RLock()
+	cached := c.brandCache
+	validUntil := c.brandCachedUntil
+	c.brandMu.RUnlock()
+	if now.Before(validUntil) && cached.Name != "" {
+		return cached
+	}
+
+	fallback := DefaultBranding(c.publicURL, c.brandNameOverride)
+	if c.internalURL == "" {
+		c.storeBrandingCache(fallback, now.Add(fallbackBrandingTTL))
+		return fallback
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var wire publicBrandingWire
+	if err := c.doInternalGetJSON(reqCtx, "/api/v1/public/branding", &wire); err != nil {
+		c.logger.Debug("citadel branding fetch fell back to default", "error", err)
+		c.storeBrandingCache(fallback, now.Add(fallbackBrandingTTL))
+		return fallback
+	}
+
+	resolved := fallback
+	if name := strings.TrimSpace(wire.Name); name != "" && c.brandNameOverride == "" {
+		resolved.Name = name
+	}
+	if mark := strings.TrimSpace(wire.Mark); mark != "" {
+		resolved.Mark = mark
+	}
+	if sub := strings.TrimSpace(wire.Subtitle); sub != "" {
+		resolved.Subtitle = sub
+	}
+	if u := sanitizeBrandAssetURL(wire.LogoURL, c.publicURL); u != "" {
+		resolved.LogoURL = u
+	}
+	if u := sanitizeBrandAssetURL(wire.IconURL, c.publicURL); u != "" {
+		resolved.IconURL = u
+	}
+	if u := sanitizeBrandAssetURL(wire.FaviconURL, c.publicURL); u != "" {
+		resolved.FaviconURL = u
+	}
+	c.storeBrandingCache(resolved, now.Add(defaultBrandingTTL))
+	return resolved
+}
+
+func (c *Client) storeBrandingCache(b Branding, until time.Time) {
+	c.brandMu.Lock()
+	c.brandCache = b
+	c.brandCachedUntil = until
+	c.brandMu.Unlock()
+}
+
+func (c *Client) doInternalGetJSON(ctx context.Context, path string, out any) error {
+	if c.internalURL == "" {
+		return fmt.Errorf("citadel internal URL is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.internalURL+path, nil)
+	if err != nil {
+		return fmt.Errorf("create citadel GET request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("citadel GET %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return fmt.Errorf("read citadel GET %s: %w", path, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(bodyBytes))
+		if len(msg) > 256 {
+			msg = msg[:256]
+		}
+		return &APIError{StatusCode: resp.StatusCode, Body: msg}
+	}
+	if out != nil && len(bytes.TrimSpace(bodyBytes)) > 0 {
+		if err := json.Unmarshal(bodyBytes, out); err != nil {
+			return fmt.Errorf("decode citadel GET %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func sanitizeBrandAssetURL(raw, publicBase string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 512 {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, `/\`) {
+			return ""
+		}
+		if base := strings.TrimRight(strings.TrimSpace(publicBase), "/"); base != "" {
+			return base + trimmed
+		}
+		return trimmed
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+		return ""
+	}
+	return parsed.String()
 }
 
 func (c *Client) doInternalJSON(ctx context.Context, method, path string, reqPayload any, sendSecret bool, out any) error {

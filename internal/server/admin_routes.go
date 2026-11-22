@@ -149,6 +149,7 @@ func (s *Server) withAdminSessionOnly(fn adminHandlerFunc) http.HandlerFunc {
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	brand := s.authBranding(r.Context())
 	p, err := s.auth.AuthenticateRequest(r)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -156,6 +157,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			"authMode":         s.cfg.AuthMode,
 			"siteUrl":          s.cfg.SiteURL,
 			"citadelPublicUrl": s.cfg.CitadelPublicURL,
+			"authBrand":        brand,
 		})
 		return
 	}
@@ -179,6 +181,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		"scopes":                 p.Scopes,
 		"siteUrl":                s.cfg.SiteURL,
 		"citadelPublicUrl":       s.cfg.CitadelPublicURL,
+		"authBrand":              brand,
 		"user":                   p.User,
 		"csrfToken":              csrf,
 		"totpEnabled":            totpEnabled,
@@ -349,9 +352,14 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request, p *aut
 	if p.Session != nil {
 		_ = s.state.DeleteSession(r.Context(), p.Session.ID)
 	}
+	s.revokeReaderSessionTokens(r)
 	s.auth.ClearSessionCookie(w, r)
 	s.auth.ClearReaderSessionCookie(w, r)
-	w.Header().Set("Clear-Site-Data", `"cookies", "storage"`)
+	// Avoid Clear-Site-Data in Citadel mode so citadel_sid survives long enough for
+	// Citadel's /oauth/logout to delete the server-side session row and preserve UI prefs.
+	if !s.cfg.UsesCitadel() {
+		w.Header().Set("Clear-Site-Data", `"cookies", "storage"`)
+	}
 	_ = s.state.AppendAuditLog(r.Context(), state.AuditLogRecord{
 		ActorType: "user",
 		ActorID:   &p.User.ID,
@@ -1655,6 +1663,7 @@ func (s *Server) handleAdminSecurityOverview(w http.ResponseWriter, r *http.Requ
 		"currentSessionId":       currentSessID,
 		"managedByCitadel":       p.AuthProvider == "citadel" || s.cfg.AuthMode == config.AuthModeCitadelOnly,
 		"citadelSecurityUrl":     citadelSecurityURL,
+		"authBrand":              s.authBranding(r.Context()),
 	})
 }
 

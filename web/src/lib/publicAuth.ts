@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import type { AuthBrandInfo } from './authBrand'
 
 export interface PublicAuthUser {
   id: string
@@ -15,6 +16,8 @@ export interface PublicAuthMeResponse {
   usesCitadel: boolean
   citadelPublicUrl?: string
   studioUrl?: string
+  authBrand?: AuthBrandInfo
+  registrationEnabled?: boolean
   authenticated: boolean
   user?: PublicAuthUser
 }
@@ -47,13 +50,21 @@ export async function logoutPublicReader(): Promise<{ ok?: boolean; citadelLogou
   return (await res.json()) as { ok?: boolean; citadelLogoutUrl?: string }
 }
 
-export function buildPublicLoginUrl(rd?: string): string {
+export function buildPublicLoginUrl(rd?: string, options?: { screenHint?: 'signup' }): string {
   const target =
     rd ||
     (typeof window !== 'undefined'
       ? `${window.location.pathname}${window.location.search}${window.location.hash}`
       : '/')
-  return `/api/v1/public/auth/login?rd=${encodeURIComponent(target)}`
+  const params = new URLSearchParams({ rd: target })
+  if (options?.screenHint === 'signup') {
+    params.set('screen_hint', 'signup')
+  }
+  return `/api/v1/public/auth/login?${params.toString()}`
+}
+
+export function buildPublicRegisterUrl(rd?: string): string {
+  return buildPublicLoginUrl(rd, { screenHint: 'signup' })
 }
 
 export function usePublicAuth() {

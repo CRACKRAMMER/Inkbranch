@@ -3,9 +3,16 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { LogOut, Menu, Monitor, Moon, Rss, Search, Sparkles, Sun, X } from 'lucide-react'
 import { attachClosedByFallback } from '../lib/dialog'
+import { normalizeAuthBrand, readInitialAuthBrand } from '../lib/authBrand'
 import { getInitialSiteInfo } from '../lib/preload'
-import { buildPublicLoginUrl, logoutPublicReader, usePublicAuth } from '../lib/publicAuth'
+import {
+  buildPublicLoginUrl,
+  buildPublicRegisterUrl,
+  logoutPublicReader,
+  usePublicAuth,
+} from '../lib/publicAuth'
 import { getThemeMode, setThemeMode, type ThemeMode } from '../lib/theme'
+import { AuthBrandIcon } from './AuthBrandIcon'
 import { CommandPalette } from './CommandPalette'
 import { NewsletterBox } from './NewsletterBox'
 
@@ -49,6 +56,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const canAccessStudio = Boolean(
     authMe?.user?.allowAdmin || authMe?.user?.globalRole?.toLowerCase() === 'super_admin',
   )
+  const authBrand = normalizeAuthBrand(authMe?.authBrand ?? readInitialAuthBrand())
+  const authBrandName = authBrand.name
 
   useEffect(() => {
     const dialog = mobileDialogRef.current
@@ -195,12 +204,23 @@ export function Layout({ children }: { children: ReactNode }) {
                   </button>
                 </div>
               ) : (
-                <a
-                  href={buildPublicLoginUrl()}
-                  className="hidden h-9 items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] sm:inline-flex"
-                >
-                  登录
-                </a>
+                <div className="hidden items-center gap-1.5 sm:inline-flex">
+                  <a
+                    href={buildPublicLoginUrl()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  >
+                    <AuthBrandIcon brand={authBrand} variant="color" size={16} />
+                    <span>登录 {authBrandName}</span>
+                  </a>
+                  {authMe.registrationEnabled && (
+                    <a
+                      href={buildPublicRegisterUrl()}
+                      className="inline-flex h-9 items-center rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                    >
+                      注册 {authBrandName}
+                    </a>
+                  )}
+                </div>
               )
             )}
 
@@ -359,13 +379,25 @@ export function Layout({ children }: { children: ReactNode }) {
                 </button>
               </>
             ) : (
-              <a
-                href={buildPublicLoginUrl()}
-                onClick={() => setMobileMenuOpen(false)}
-                className="col-span-2 rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-center text-sm font-semibold text-[var(--accent)]"
-              >
-                使用 Citadel 登录
-              </a>
+              <>
+                <a
+                  href={buildPublicLoginUrl()}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="col-span-2 inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-center text-sm font-semibold text-[var(--accent)]"
+                >
+                  <AuthBrandIcon brand={authBrand} variant="mono" size={16} />
+                  <span>登录 {authBrandName}</span>
+                </a>
+                {authMe.registrationEnabled && (
+                  <a
+                    href={buildPublicRegisterUrl()}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="col-span-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-center text-sm font-semibold text-[var(--text-primary)]"
+                  >
+                    注册 {authBrandName}
+                  </a>
+                )}
+              </>
             )
           )}
         </nav>

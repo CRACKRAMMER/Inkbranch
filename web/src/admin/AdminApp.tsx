@@ -14,6 +14,8 @@ import {
   Users,
   Webhook,
 } from 'lucide-react'
+import { AuthBrandIcon } from '../components/AuthBrandIcon'
+import { normalizeAuthBrand, readInitialAuthBrand } from '../lib/authBrand'
 import { adminApi, type AdminUser, type AuthMeResponse } from './api'
 import { MarkdownWorkspace } from './MarkdownEditor'
 import {
@@ -169,9 +171,25 @@ export function AdminApp() {
 
   const blogHomeHref = authMe?.siteUrl || '/'
   const citadelBase = (authMe?.citadelPublicUrl || '').replace(/\/$/, '')
+  const authBrand = normalizeAuthBrand(authMe?.authBrand ?? readInitialAuthBrand())
+  const authBrandName = authBrand.name
+  const resolveLoginReturnTarget = (): string => {
+    if (typeof window === 'undefined') return '/blog/'
+    const rel = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    if (citadelBase) {
+      try {
+        if (new URL(citadelBase).origin === window.location.origin) {
+          return rel.startsWith('/') ? rel : '/blog/'
+        }
+      } catch {
+        return '/blog/'
+      }
+    }
+    return rel.startsWith('/blog') ? rel : '/blog/'
+  }
   const citadelLoginHref = citadelBase
-    ? `${citadelBase}/login?rd=${encodeURIComponent(typeof window !== 'undefined' ? window.location.href : '/blog/')}`
-    : '/login'
+    ? `${citadelBase}/login?rd=${encodeURIComponent(resolveLoginReturnTarget())}`
+    : `/login?rd=${encodeURIComponent(resolveLoginReturnTarget())}`
   const isCitadelOnly = authMe?.authMode === 'citadel_only'
   const isHybrid = authMe?.authMode === 'hybrid'
 
@@ -184,7 +202,11 @@ export function AdminApp() {
               aria-hidden="true"
               className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]"
             >
-              <LockKeyhole className="h-5 w-5" aria-hidden="true" />
+              {isCitadelOnly || isHybrid ? (
+                <AuthBrandIcon brand={authBrand} variant="color" size={28} />
+              ) : (
+                <LockKeyhole className="h-5 w-5" aria-hidden="true" />
+              )}
             </span>
             <div>
               <h1 id="page-heading" tabIndex={-1} className="text-xl font-bold text-[var(--text-primary)]">
@@ -192,9 +214,9 @@ export function AdminApp() {
               </h1>
               <p className="text-xs text-[var(--text-muted)]">
                 {isCitadelOnly
-                  ? 'Citadel SSO 统一身份认证与权限网关'
+                  ? `${authBrandName} SSO 统一身份认证与权限网关`
                   : isHybrid
-                    ? 'Citadel SSO + 本地管理员双模登录'
+                    ? `${authBrandName} SSO + 本地管理员双模登录`
                     : 'Argon2id + HttpOnly CSRF + TOTP + WebAuthn Passkey'}
               </p>
             </div>
@@ -209,14 +231,14 @@ export function AdminApp() {
           {(isCitadelOnly || isHybrid) && (
             <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-4">
               <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                Studio 后台已接入 CRACKRAMMER Citadel 统一登录中心，登录后自动同步个人资料与角色权限。
+                Studio 后台已接入 {authBrandName} 统一登录中心，登录后自动同步个人资料与角色权限。
               </p>
               <a
                 href={citadelLoginHref}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)]"
               >
-                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                使用 Citadel 统一认证登录
+                <AuthBrandIcon brand={authBrand} variant="mono" size={16} />
+                <span>登录 {authBrandName}</span>
               </a>
             </div>
           )}
@@ -308,7 +330,7 @@ export function AdminApp() {
           ))}
 
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-muted)]">
-            <span>{isCitadelOnly ? 'Citadel Portal' : `管理员：${email}`}</span>
+            <span>{isCitadelOnly ? `${authBrandName} Portal` : `管理员：${email}`}</span>
             <a href={blogHomeHref} className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline">
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               返回博客首页
@@ -327,7 +349,7 @@ export function AdminApp() {
     : (visibleTabs[0]?.id ?? 'overview')
   const roleBadge =
     authMe?.authProvider === 'citadel'
-      ? `Citadel · ${(authMe.globalRole ?? '').toLowerCase() === 'super_admin' ? 'super_admin' : authMe.appRole || 'member'}`
+      ? `${authBrandName} · ${(authMe.globalRole ?? '').toLowerCase() === 'super_admin' ? 'super_admin' : authMe.appRole || 'member'}`
       : null
   const isReadOnly = !hasPrincipalScope(authMe, 'content:write')
 
@@ -364,9 +386,10 @@ export function AdminApp() {
               href={citadelBase}
               target="_blank"
               rel="noopener noreferrer"
-              className="rounded-xl border border-[var(--border-subtle)] px-3 py-1.5 font-medium hover:border-[var(--accent)]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-3 py-1.5 font-medium hover:border-[var(--accent)]"
             >
-              Citadel 控制台
+              <AuthBrandIcon brand={authBrand} variant="color" size={14} />
+              <span>{authBrandName} 控制台</span>
             </a>
           )}
           <a
@@ -439,9 +462,10 @@ export function AdminApp() {
           <TokensWebhooksPanel
             canAdmin={hasPrincipalScope(authMe, 'admin:*')}
             citadelPublicUrl={authMe?.citadelPublicUrl}
+            authBrand={authBrand}
           />
         )}
-        {effectiveTab === 'security' && <SecurityBackupsPanel />}
+        {effectiveTab === 'security' && <SecurityBackupsPanel authBrand={authBrand} />}
       </div>
     </div>
   )
