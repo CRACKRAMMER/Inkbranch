@@ -379,17 +379,20 @@ func (h *citadelIntegrationHarness) doRequest(method, target string, payload any
 
 func forwardAuthHeaders(uid, email, globalRole, appRole, perms string) map[string]string {
 	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
-	payload := "v1\n" + ts + "\n" + "inkbranch\n" + uid + "\n" + email + "\n" + globalRole + "\n" + appRole + "\n" + perms
+	name := "Citadel User"
+	allowAdmin := "true"
+	payload := "v2\n" + ts + "\n" + "inkbranch\n" + uid + "\n" + email + "\n" + name + "\n" + globalRole + "\n" + appRole + "\n" + allowAdmin + "\n" + perms
 	mac := hmac.New(sha256.New, []byte(intTestHMACSecret))
 	mac.Write([]byte(payload))
-	sig := "v1=" + hex.EncodeToString(mac.Sum(nil))
+	sig := "v2=" + hex.EncodeToString(mac.Sum(nil))
 	return map[string]string{
 		auth.CitadelHeaderUserID:      uid,
 		auth.CitadelHeaderEmail:       email,
-		auth.CitadelHeaderName:        "Citadel User",
+		auth.CitadelHeaderName:        name,
 		auth.CitadelHeaderGlobalRole:  globalRole,
 		auth.CitadelHeaderAppID:       "inkbranch",
 		auth.CitadelHeaderAppRole:     appRole,
+		auth.CitadelHeaderAllowAdmin:  allowAdmin,
 		auth.CitadelHeaderPermissions: perms,
 		auth.CitadelHeaderTimestamp:   ts,
 		auth.CitadelHeaderSignature:   sig,

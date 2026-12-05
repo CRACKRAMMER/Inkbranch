@@ -38,21 +38,26 @@ func newTestCitadelConfig(mode string) *config.Config {
 	}
 }
 
-func signTestCitadelHeaders(r *http.Request, secret, ts, appID, uid, email, globalRole, appRole, perms string) {
-	payload := "v1\n" + ts + "\n" + appID + "\n" + uid + "\n" + email + "\n" + globalRole + "\n" + appRole + "\n" + perms
+func signTestCitadelHeadersWithNameAndAdmin(r *http.Request, secret, ts, appID, uid, email, name, globalRole, appRole, allowAdmin, perms string) {
+	payload := "v2\n" + ts + "\n" + appID + "\n" + uid + "\n" + email + "\n" + name + "\n" + globalRole + "\n" + appRole + "\n" + allowAdmin + "\n" + perms
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(payload))
-	sig := "v1=" + hex.EncodeToString(mac.Sum(nil))
+	sig := "v2=" + hex.EncodeToString(mac.Sum(nil))
 
 	r.Header.Set(CitadelHeaderUserID, uid)
 	r.Header.Set(CitadelHeaderEmail, email)
-	r.Header.Set(CitadelHeaderName, "Alice")
+	r.Header.Set(CitadelHeaderName, name)
 	r.Header.Set(CitadelHeaderGlobalRole, globalRole)
 	r.Header.Set(CitadelHeaderAppID, appID)
 	r.Header.Set(CitadelHeaderAppRole, appRole)
+	r.Header.Set(CitadelHeaderAllowAdmin, allowAdmin)
 	r.Header.Set(CitadelHeaderPermissions, perms)
 	r.Header.Set(CitadelHeaderTimestamp, ts)
 	r.Header.Set(CitadelHeaderSignature, sig)
+}
+
+func signTestCitadelHeaders(r *http.Request, secret, ts, appID, uid, email, globalRole, appRole, perms string) {
+	signTestCitadelHeadersWithNameAndAdmin(r, secret, ts, appID, uid, email, "Alice", globalRole, appRole, "true", perms)
 }
 
 func TestAuthenticateCitadelHeaders_SuccessAndUserSync(t *testing.T) {
@@ -94,8 +99,7 @@ func TestAuthenticateCitadelHeaders_SuccessAndUserSync(t *testing.T) {
 
 	// Repeat call with upgraded role should preserve UUID idempotently and reflect Citadel role on Principal.
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
-	signTestCitadelHeaders(req2, testCitadelHMACSecret, nowTS, "inkbranch", uid.String(), "alice@example.com", "user", "admin", "admin:*")
-	req2.Header.Set(CitadelHeaderName, "Alice Renamed")
+	signTestCitadelHeadersWithNameAndAdmin(req2, testCitadelHMACSecret, nowTS, "inkbranch", uid.String(), "alice@example.com", "Alice Renamed", "user", "admin", "true", "admin:*")
 	principal2, err := svc.AuthenticateCitadelHeaders(req2)
 	if err != nil {
 		t.Fatalf("second forward_auth failed: %v", err)
@@ -158,9 +162,26 @@ func TestAuthenticateCitadelHeaders_SecurityChecks(t *testing.T) {
 	t.Run("tampered_signature", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
 		signTestCitadelHeaders(req, testCitadelHMACSecret, strconv.FormatInt(now, 10), "inkbranch", uid, "a@example.com", "user", "viewer", "content:read")
-		req.Header.Set(CitadelHeaderSignature, "v1=0000000000000000")
+		req.Header.Set(CitadelHeaderSignature, "v2=0000000000000000")
 		if _, err := svc.AuthenticateCitadelHeaders(req); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("expected ErrUnauthorized for tampered signature, got %v", err)
+		}
+	})
+
+	t.Run("tampered_name", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		signTestCitadelHeaders(req, testCitadelHMACSecret, strconv.FormatInt(now, 10), "inkbranch", uid, "a@example.com", "user", "viewer", "content:read")
+		req.Header.Set(CitadelHeaderName, "Spoofed Name")
+		if _, err := svc.AuthenticateCitadelHeaders(req); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized for tampered name, got %v", err)
+		}
+	})
+
+	t.Run("allow_admin_false_denied", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+		signTestCitadelHeadersWithNameAndAdmin(req, testCitadelHMACSecret, strconv.FormatInt(now, 10), "inkbranch", uid, "a@example.com", "Alice", "user", "viewer", "false", "content:read")
+		if _, err := svc.AuthenticateCitadelHeaders(req); !errors.Is(err, ErrForbiddenApp) {
+			t.Fatalf("expected ErrForbiddenApp when X-Citadel-Allow-Admin=false, got %v", err)
 		}
 	})
 

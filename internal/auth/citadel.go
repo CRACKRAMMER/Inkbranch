@@ -33,6 +33,7 @@ const (
 	CitadelHeaderGlobalRole  = "X-Citadel-Global-Role"
 	CitadelHeaderAppID       = "X-Citadel-App-ID"
 	CitadelHeaderAppRole     = "X-Citadel-App-Role"
+	CitadelHeaderAllowAdmin  = "X-Citadel-Allow-Admin"
 	CitadelHeaderPermissions = "X-Citadel-Permissions"
 	CitadelHeaderTimestamp   = "X-Citadel-Timestamp"
 	CitadelHeaderSignature   = "X-Citadel-Signature"
@@ -113,14 +114,15 @@ func (s *Service) AuthenticateCitadelHeaders(r *http.Request) (*Principal, error
 	globalRole := strings.TrimSpace(r.Header.Get(CitadelHeaderGlobalRole))
 	appID := strings.TrimSpace(r.Header.Get(CitadelHeaderAppID))
 	appRole := strings.TrimSpace(r.Header.Get(CitadelHeaderAppRole))
+	allowAdminRaw := strings.TrimSpace(r.Header.Get(CitadelHeaderAllowAdmin))
 	permsRaw := strings.TrimSpace(r.Header.Get(CitadelHeaderPermissions))
 	tsRaw := strings.TrimSpace(r.Header.Get(CitadelHeaderTimestamp))
 	sig := strings.TrimSpace(r.Header.Get(CitadelHeaderSignature))
 
-	if userID == "" || tsRaw == "" || sig == "" {
+	if userID == "" || tsRaw == "" || sig == "" || (allowAdminRaw != "true" && allowAdminRaw != "false") {
 		return nil, ErrUnauthorized
 	}
-	if appID != s.citadelAppID() {
+	if appID == "" || appID != s.citadelAppID() {
 		return nil, ErrForbiddenApp
 	}
 
@@ -128,25 +130,30 @@ func (s *Service) AuthenticateCitadelHeaders(r *http.Request) (*Principal, error
 	if err != nil {
 		return nil, ErrUnauthorized
 	}
-	diff := time.Now().UTC().Unix() - ts
-	if diff < -citadelMaxSkewSeconds || diff > citadelMaxSkewSeconds {
+	nowSec := time.Now().UTC().Unix()
+	if (ts > nowSec && ts-nowSec > citadelMaxSkewSeconds) || (nowSec > ts && nowSec-ts > citadelMaxSkewSeconds) {
 		return nil, ErrUnauthorized
 	}
 
-	payload := "v1\n" +
+	payload := "v2\n" +
 		tsRaw + "\n" +
 		appID + "\n" +
 		userID + "\n" +
 		email + "\n" +
+		name + "\n" +
 		globalRole + "\n" +
 		appRole + "\n" +
+		allowAdminRaw + "\n" +
 		permsRaw
 
 	mac := hmac.New(sha256.New, []byte(s.cfg.CitadelHeaderHMACSecret))
 	mac.Write([]byte(payload))
-	expected := "v1=" + hex.EncodeToString(mac.Sum(nil))
+	expected := "v2=" + hex.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(sig), []byte(expected)) {
 		return nil, ErrUnauthorized
+	}
+	if allowAdminRaw != "true" {
+		return nil, ErrForbiddenApp
 	}
 
 	if isMutatingMethod(r.Method) && !s.VerifyCitadelOrigin(r) {
@@ -185,14 +192,20 @@ func (s *Service) authenticateCitadelBearer(ctx context.Context, rawTok string) 
 	if !s.cfg.UsesCitadel() || cit == nil {
 		return nil, ErrUnauthorized
 	}
+	if strings.HasPrefix(rawTok, "cit_at_") {
+		return nil, ErrForbiddenApp
+	}
 	res, err := cit.IntrospectToken(ctx, rawTok)
 	if err != nil || res == nil || !res.Active {
 		return nil, ErrUnauthorized
 	}
+	if res.TokenKind != "" && res.TokenKind != "pat" {
+		return nil, ErrForbiddenApp
+	}
 	if res.AppID != "" && res.AppID != s.citadelAppID() {
 		return nil, ErrForbiddenApp
 	}
-	if !strings.EqualFold(res.User.GlobalRole, "super_admin") && !res.AllowAdmin {
+	if !res.AllowAdmin {
 		return nil, ErrForbiddenApp
 	}
 	uid, err := uuid.Parse(strings.TrimSpace(res.User.ID))
