@@ -643,9 +643,9 @@ func TestCitadelPublicReaderPKCEAndAuthenticatedComments(t *testing.T) {
 	if q.Get("client_id") != "cit_app_inkbranch" || q.Get("code_challenge_method") != "S256" || q.Get("state") == "" {
 		t.Fatalf("unexpected authorize query: %v", q)
 	}
-	pkceCookie := findCookieNamed(recLogin, auth.PKCECookieName)
-	if pkceCookie == nil {
-		t.Fatalf("expected %s cookie to be set", auth.PKCECookieName)
+	pkceCookie := findCookieNamed(recLogin, auth.SecurePKCECookieName)
+	if pkceCookie == nil || !pkceCookie.Secure {
+		t.Fatalf("expected %s secure cookie to be set, got %+v", auth.SecurePKCECookieName, pkceCookie)
 	}
 
 	// 2. Handle OAuth2 callback & seal __Host-ibr_reader cookie on HTTPS.

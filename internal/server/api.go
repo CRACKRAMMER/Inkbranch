@@ -40,9 +40,10 @@ type HealthBody struct {
 
 // SiteInfo exposes public site identity fields.
 type SiteInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	URL         string `json:"url"`
+	Name              string `json:"name"`
+	Description       string `json:"description"`
+	URL               string `json:"url"`
+	NewsletterEnabled bool   `json:"newsletterEnabled"`
 }
 
 // ContentSummary represents a list/card view of a published document.
@@ -480,11 +481,7 @@ func (s *Server) buildHomePayload() HomeBody {
 	}
 
 	return HomeBody{
-		Site: SiteInfo{
-			Name:        s.cfg.SiteName,
-			Description: s.cfg.SiteDescription,
-			URL:         s.cfg.SiteURL,
-		},
+		Site:           s.siteInfo(),
 		FeaturedPost:   featuredPost,
 		RecentPosts:    recentPosts,
 		RecentNotes:    recentNotes,

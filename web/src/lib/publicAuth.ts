@@ -17,6 +17,8 @@ export interface PublicAuthMeResponse {
   citadelPublicUrl?: string
   studioUrl?: string
   authBrand?: AuthBrandInfo
+  loginPolicy?: 'open' | 'grant_required' | 'disabled' | string
+  allowRegistration?: boolean
   registrationEnabled?: boolean
   authenticated: boolean
   user?: PublicAuthUser

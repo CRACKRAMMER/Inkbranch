@@ -3,16 +3,21 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -76,8 +81,19 @@ var safeInlineUploadExts = map[string]bool{
 	".mp3":  true,
 	".wav":  true,
 	".ogg":  true,
-	".pdf":  true,
 }
+
+var (
+	inlineScriptTagRe  = regexp.MustCompile(`(?is)<script([^>]*)>(.*?)</script>`)
+	scriptSrcAttrRe    = regexp.MustCompile(`(?i)\bsrc\s*=`)
+	scriptTypeAttrRe   = regexp.MustCompile(`(?i)\btype\s*=\s*["']?([^"'\s>]+)`)
+	sideEffectGetPaths = map[string]bool{
+		"/api/v1/public/auth/login":      true,
+		"/api/v1/public/auth/callback":   true,
+		"/api/v1/newsletter/confirm":     true,
+		"/api/v1/newsletter/unsubscribe": true,
+	}
+)
 
 // Options configures construction of the Inkbranch HTTP server.
 type Options struct {
@@ -124,6 +140,8 @@ type Server struct {
 	distSubFS      fs.FS
 	adminDistSubFS fs.FS
 	shell          shellTemplate
+	publicCSP      string
+	studioCSP      string
 	chromaCSS      string
 	version        string
 }
@@ -222,6 +240,11 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("invalid index shell template markers")
 	}
 
+	inlineHashes := extractInlineScriptHashes(shellRaw)
+	turnstileEnabled := turnstile != nil && turnstile.Enabled()
+	publicCSP := buildCSPPolicy(inlineHashes, turnstileEnabled, "'self'")
+	studioCSP := buildCSPPolicy(nil, false, "'none'")
+
 	r := chi.NewRouter()
 	s := &Server{
 		cfg:            opts.Config,
@@ -241,6 +264,8 @@ func New(opts Options) (*Server, error) {
 		distSubFS:      distSubFS,
 		adminDistSubFS: adminDistSubFS,
 		shell:          tmpl,
+		publicCSP:      publicCSP,
+		studioCSP:      studioCSP,
 		chromaCSS:      markdown.ChromaLightCSS() + "\n" + markdown.ChromaDarkCSS(),
 		version:        version,
 	}
@@ -249,12 +274,13 @@ func New(opts Options) (*Server, error) {
 	r.Use(middleware.RequestID)
 	r.Use(s.recoverMiddleware)
 	if s.cfg.TrustProxy {
-		r.Use(middleware.RealIP)
+		r.Use(s.trustedRealIPMiddleware)
 	}
 	r.Use(s.blogPrefixRewriteMiddleware)
 	r.Use(middleware.StripSlashes)
 	r.Use(s.securityHeadersMiddleware)
 	r.Use(s.requestLogMiddleware)
+	r.Use(s.headToGetMiddleware)
 	r.Use(s.redirectMiddleware)
 
 	humaCfg := huma.DefaultConfig("Inkbranch API", s.version)
@@ -342,13 +368,220 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func parseAddrString(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func isTrustedProxyPeer(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	return addr.IsLoopback() || addr.IsPrivate()
+}
+
+// trustedRealIPMiddleware extracts the real client IP only when the direct peer
+// is a loopback or private proxy address, preferring the configured trusted IP header
+// (default CF-Connecting-IP) and ignoring spoofable headers like True-Client-IP.
+func (s *Server) trustedRealIPMiddleware(next http.Handler) http.Handler {
+	headerName := strings.TrimSpace(s.cfg.TrustedIPHeader)
+	if headerName == "" {
+		headerName = "CF-Connecting-IP"
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, ok := parseAddrString(r.RemoteAddr)
+		if !ok || !isTrustedProxyPeer(peer) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if clientIP, ok := parseAddrString(r.Header.Get(headerName)); ok {
+			r.RemoteAddr = clientIP.String()
+			next.ServeHTTP(w, r)
+			return
+		}
+		if clientIP, ok := parseAddrString(r.Header.Get("X-Real-IP")); ok {
+			r.RemoteAddr = clientIP.String()
+			next.ServeHTTP(w, r)
+			return
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			var fallback netip.Addr
+			for i := len(parts) - 1; i >= 0; i-- {
+				ip, valid := parseAddrString(parts[i])
+				if !valid {
+					continue
+				}
+				fallback = ip
+				if !isTrustedProxyPeer(ip) {
+					r.RemoteAddr = ip.String()
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			if fallback.IsValid() {
+				r.RemoteAddr = fallback.String()
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func extractInlineScriptHashes(htmlDoc string) []string {
+	matches := inlineScriptTagRe.FindAllStringSubmatch(htmlDoc, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	hashes := make([]string, 0, len(matches))
+	for _, m := range matches {
+		attrs, body := m[1], m[2]
+		if scriptSrcAttrRe.MatchString(attrs) {
+			continue
+		}
+		if tm := scriptTypeAttrRe.FindStringSubmatch(attrs); len(tm) > 1 {
+			scriptType := strings.ToLower(strings.TrimSpace(tm[1]))
+			if scriptType != "" && scriptType != "text/javascript" && scriptType != "application/javascript" && scriptType != "module" {
+				continue
+			}
+		}
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
+		sum := sha256.Sum256([]byte(body))
+		token := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		if _, dup := seen[token]; !dup {
+			seen[token] = struct{}{}
+			hashes = append(hashes, token)
+		}
+	}
+	return hashes
+}
+
+func buildCSPPolicy(scriptHashes []string, turnstileEnabled bool, frameAncestors string) string {
+	scriptSrc := make([]string, 0, 2+len(scriptHashes))
+	scriptSrc = append(scriptSrc, "'self'")
+	scriptSrc = append(scriptSrc, scriptHashes...)
+	if turnstileEnabled {
+		scriptSrc = append(scriptSrc, "https://challenges.cloudflare.com")
+	}
+
+	connectSrc := []string{"'self'"}
+	if turnstileEnabled {
+		connectSrc = append(connectSrc, "https://challenges.cloudflare.com")
+	}
+
+	frameSrc := []string{
+		"https://www.youtube.com",
+		"https://youtube.com",
+		"https://youtu.be",
+		"https://player.vimeo.com",
+		"https://www.bilibili.com",
+		"https://player.bilibili.com",
+		"https://codesandbox.io",
+		"https://stackblitz.com",
+		"https://observablehq.com",
+		"https://www.desmos.com",
+	}
+	if turnstileEnabled {
+		frameSrc = append(frameSrc, "https://challenges.cloudflare.com")
+	}
+
+	directives := []string{
+		"default-src 'self'",
+		"base-uri 'self'",
+		"object-src 'none'",
+		"form-action 'self'",
+		"frame-ancestors " + frameAncestors,
+		"script-src " + strings.Join(scriptSrc, " "),
+		"style-src 'self' 'unsafe-inline'",
+		"img-src 'self' data: blob: https:",
+		"media-src 'self' https:",
+		"font-src 'self' data:",
+		"connect-src " + strings.Join(connectSrc, " "),
+		"frame-src " + strings.Join(frameSrc, " "),
+	}
+	return strings.Join(directives, "; ")
+}
+
+func (s *Server) isHTTPSRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.cfg.SiteURL)), "https://")
+}
+
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+
+		p := r.URL.Path
+		if p == "/blog" || strings.HasPrefix(p, "/blog/") || p == "/admin" || strings.HasPrefix(p, "/admin/") {
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Content-Security-Policy", s.studioCSP)
+		} else {
+			h.Set("X-Frame-Options", "SAMEORIGIN")
+			h.Set("Content-Security-Policy", s.publicCSP)
+		}
+
+		if s.isHTTPSRequest(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+type headResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (hw *headResponseWriter) WriteHeader(code int) {
+	if !hw.wroteHeader {
+		hw.wroteHeader = true
+		hw.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (hw *headResponseWriter) Write(b []byte) (int, error) {
+	if !hw.wroteHeader {
+		hw.WriteHeader(http.StatusOK)
+	}
+	return len(b), nil
+}
+
+func (hw *headResponseWriter) Unwrap() http.ResponseWriter {
+	return hw.ResponseWriter
+}
+
+func (s *Server) headToGetMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead || sideEffectGetPaths[r.URL.Path] {
+			next.ServeHTTP(w, r)
+			return
+		}
+		r2 := r.Clone(r.Context())
+		r2.Method = http.MethodGet
+		hw := &headResponseWriter{ResponseWriter: w}
+		next.ServeHTTP(hw, r2)
 	})
 }
 
@@ -613,7 +846,12 @@ func (s *Server) handleUploads(w http.ResponseWriter, r *http.Request) {
 func applyUploadHeaders(w http.ResponseWriter, filename string) {
 	ext := strings.ToLower(filepath.Ext(filename))
 	if !safeInlineUploadExts[ext] {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		safeName := strings.NewReplacer("\r", "", "\n", "", `"`, "").Replace(filepath.Base(filename))
+		disp := mime.FormatMediaType("attachment", map[string]string{"filename": safeName})
+		if disp == "" {
+			disp = "attachment"
+		}
+		w.Header().Set("Content-Disposition", disp)
 		w.Header().Set("Content-Security-Policy", "sandbox")
 	}
 	if ct := mime.TypeByExtension(ext); ct != "" && safeInlineUploadExts[ext] {

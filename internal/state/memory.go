@@ -35,7 +35,6 @@ type MemoryStore struct {
 	subscribers map[uuid.UUID]SubscriberRecord
 	newsletters map[uuid.UUID]NewsletterRecord
 	friendLinks map[uuid.UUID]FriendLinkRecord
-	friendFeeds map[string]FriendFeedRecord // "<friendID>:<guid>"
 
 	settings        map[string]json.RawMessage
 	redirects       map[uuid.UUID]RedirectRecord
@@ -61,7 +60,6 @@ func NewMemoryStore() *MemoryStore {
 		subscribers: make(map[uuid.UUID]SubscriberRecord),
 		newsletters: make(map[uuid.UUID]NewsletterRecord),
 		friendLinks: make(map[uuid.UUID]FriendLinkRecord),
-		friendFeeds: make(map[string]FriendFeedRecord),
 		settings:    make(map[string]json.RawMessage),
 		redirects:   make(map[uuid.UUID]RedirectRecord),
 	}
@@ -1117,24 +1115,6 @@ func (m *MemoryStore) UpdateFriendLink(_ context.Context, rec FriendLinkRecord) 
 	return nil
 }
 
-func (m *MemoryStore) UpdateFriendFeedCheck(_ context.Context, id uuid.UUID, status, etag, lastModified string, checkedAt time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	f, ok := m.friendLinks[id]
-	if !ok {
-		return nil
-	}
-	if status != "" {
-		f.Status = status
-	}
-	f.ETag = etag
-	f.LastModified = lastModified
-	u := checkedAt.UTC()
-	f.LastCheckedAt = &u
-	m.friendLinks[id] = f
-	return nil
-}
-
 func (m *MemoryStore) ListFriendLinks(_ context.Context, status string) ([]FriendLinkRecord, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1158,52 +1138,7 @@ func (m *MemoryStore) DeleteFriendLink(_ context.Context, id uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.friendLinks, id)
-	for k, item := range m.friendFeeds {
-		if item.FriendID == id {
-			delete(m.friendFeeds, k)
-		}
-	}
 	return nil
-}
-
-func (m *MemoryStore) UpsertFriendFeedItems(_ context.Context, items []FriendFeedRecord) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, item := range items {
-		if item.ID == uuid.Nil {
-			item.ID = uuid.New()
-		}
-		if item.FetchedAt.IsZero() {
-			item.FetchedAt = time.Now().UTC()
-		}
-		key := item.FriendID.String() + ":" + item.ItemGUID
-		m.friendFeeds[key] = item
-	}
-	return nil
-}
-
-func (m *MemoryStore) ListFriendFeedItems(_ context.Context, limit int) ([]FriendFeedRecord, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if limit <= 0 || limit > 100 {
-		limit = 30
-	}
-	var out []FriendFeedRecord
-	for _, item := range m.friendFeeds {
-		fl, ok := m.friendLinks[item.FriendID]
-		if !ok || (fl.Status != "active" && fl.Status != "unreachable") {
-			continue
-		}
-		item.FriendName = fl.Name
-		item.FriendURL = fl.URL
-		item.FriendAvatar = fl.AvatarURL
-		out = append(out, item)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].PublishedAt.After(out[j].PublishedAt) })
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
 }
 
 func (m *MemoryStore) GetAllSettings(_ context.Context) (map[string]json.RawMessage, error) {

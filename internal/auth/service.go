@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -21,13 +23,20 @@ import (
 	"github.com/pquerna/otp/totp"
 )
 
-const SessionCookieName = "ibr_session"
+const (
+	SessionCookieName     = "ibr_session"
+	HostSessionCookieName = "__Host-ibr_session"
+
+	maxMFAAttempts       = 5
+	maxPendingCeremonies = 1024
+)
 
 var (
-	ErrUnauthorized   = errors.New("authentication required")
-	ErrForbidden      = errors.New("insufficient permissions")
-	ErrRateLimited    = errors.New("too many requests")
-	ErrInvalidMFACode = errors.New("invalid verification or recovery code")
+	ErrUnauthorized       = errors.New("authentication required")
+	ErrForbidden          = errors.New("insufficient permissions")
+	ErrRateLimited        = errors.New("too many requests")
+	ErrInvalidMFACode     = errors.New("invalid verification or recovery code")
+	ErrTOTPAlreadyEnabled = errors.New("totp is already enabled")
 )
 
 type Principal struct {
@@ -63,6 +72,7 @@ func (p *Principal) HasScope(scope string) bool {
 
 type mfaPending struct {
 	UserID    uuid.UUID
+	Attempts  int
 	ExpiresAt time.Time
 }
 
@@ -104,11 +114,24 @@ func (s *Service) SecretKey() []byte {
 	return s.cfg.EffectiveSecretKey()
 }
 
-func (s *Service) ClientIPHash(r *http.Request) string {
-	ip := strings.TrimSpace(r.RemoteAddr)
-	if idx := strings.LastIndex(ip, ":"); idx > 0 && !strings.Contains(ip[idx:], "]") {
-		ip = ip[:idx]
+// ExtractClientIP parses an IP or host:port RemoteAddr into a canonical IP string (IPv4-mapped IPv6 unmapped).
+func ExtractClientIP(remoteAddr string) string {
+	raw := strings.TrimSpace(remoteAddr)
+	if raw == "" {
+		return ""
 	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.TrimPrefix(strings.TrimSuffix(raw, "]"), "[")
+	if addr, err := netip.ParseAddr(raw); err == nil {
+		return addr.Unmap().String()
+	}
+	return raw
+}
+
+func (s *Service) ClientIPHash(r *http.Request) string {
+	ip := ExtractClientIP(r.RemoteAddr)
 	return DailyRotatingHash(s.SecretKey(), "ip", ip, time.Now().UTC())
 }
 
@@ -131,9 +154,10 @@ func (s *Service) LoginWithPassword(ctx context.Context, email, password string,
 	}
 	u, err := s.state.GetUserByEmail(ctx, email)
 	if err != nil || u == nil {
+		DummyVerifyPasswordCtx(ctx)
 		return nil, ErrUnauthorized
 	}
-	ok, err := VerifyPassword(password, u.PasswordHash)
+	ok, err := VerifyPasswordCtx(ctx, password, u.PasswordHash)
 	if err != nil || !ok {
 		return nil, ErrUnauthorized
 	}
@@ -146,6 +170,7 @@ func (s *Service) LoginWithPassword(ctx context.Context, email, password string,
 		}
 		s.mu.Lock()
 		s.cleanupExpiredLocked()
+		s.evictOldestMFALocked()
 		s.mfaChallenges[HashToken(mfaTok)] = mfaPending{
 			UserID:    u.ID,
 			ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
@@ -170,6 +195,10 @@ func (s *Service) VerifyMFACode(ctx context.Context, mfaToken, code string, r *h
 	s.mu.Lock()
 	s.cleanupExpiredLocked()
 	pend, ok := s.mfaChallenges[hashKey]
+	if ok && pend.Attempts >= maxMFAAttempts {
+		delete(s.mfaChallenges, hashKey)
+		ok = false
+	}
 	s.mu.Unlock()
 	if !ok || time.Now().UTC().After(pend.ExpiresAt) {
 		return nil, ErrUnauthorized
@@ -190,6 +219,19 @@ func (s *Service) VerifyMFACode(ctx context.Context, mfaToken, code string, r *h
 		return nil, err
 	}
 
+	recordFailure := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if cur, exists := s.mfaChallenges[hashKey]; exists {
+			cur.Attempts++
+			if cur.Attempts >= maxMFAAttempts {
+				delete(s.mfaChallenges, hashKey)
+			} else {
+				s.mfaChallenges[hashKey] = cur
+			}
+		}
+	}
+
 	trimmedCode := strings.TrimSpace(code)
 	valid := totp.Validate(trimmedCode, string(secretBytes))
 	if !valid {
@@ -202,6 +244,7 @@ func (s *Service) VerifyMFACode(ctx context.Context, mfaToken, code string, r *h
 			}
 		}
 		if matchedIdx < 0 {
+			recordFailure()
 			return nil, ErrInvalidMFACode
 		}
 		updated := make([]string, 0, len(rec.RecoveryCodeHashes)-1)
@@ -214,6 +257,7 @@ func (s *Service) VerifyMFACode(ctx context.Context, mfaToken, code string, r *h
 		valid = true
 	}
 	if !valid {
+		recordFailure()
 		return nil, ErrInvalidMFACode
 	}
 
@@ -262,11 +306,17 @@ func (s *Service) issueSessionOutcome(ctx context.Context, u *state.User, r *htt
 	}, nil
 }
 
+func (s *Service) sessionCookieName(r *http.Request) string {
+	if s.IsRequestHTTPS(r) {
+		return HostSessionCookieName
+	}
+	return SessionCookieName
+}
+
 func (s *Service) SetSessionCookie(w http.ResponseWriter, r *http.Request, plainToken string, expiresAt time.Time) {
-	isSecure := strings.HasPrefix(strings.ToLower(s.cfg.SiteURL), "https://") ||
-		(r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")))
+	isSecure := s.IsRequestHTTPS(r)
 	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
+		Name:     s.sessionCookieName(r),
 		Value:    plainToken,
 		Path:     "/",
 		Expires:  expiresAt,
@@ -275,16 +325,42 @@ func (s *Service) SetSessionCookie(w http.ResponseWriter, r *http.Request, plain
 		Secure:   isSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
+	if isSecure && r != nil {
+		if legacy, err := r.Cookie(SessionCookieName); err == nil && legacy != nil {
+			http.SetCookie(w, &http.Cookie{
+				Name:     SessionCookieName,
+				Value:    "",
+				Path:     "/",
+				MaxAge:   -1,
+				Expires:  time.Unix(0, 0).UTC(),
+				HttpOnly: true,
+				Secure:   true,
+				SameSite: http.SameSiteLaxMode,
+			})
+		}
+	}
 }
 
 func (s *Service) ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
-	isSecure := strings.HasPrefix(strings.ToLower(s.cfg.SiteURL), "https://") ||
-		(r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")))
+	isSecure := s.IsRequestHTTPS(r)
+	if isSecure {
+		http.SetCookie(w, &http.Cookie{
+			Name:     HostSessionCookieName,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			Expires:  time.Unix(0, 0).UTC(),
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
+		Expires:  time.Unix(0, 0).UTC(),
 		HttpOnly: true,
 		Secure:   isSecure,
 		SameSite: http.SameSiteLaxMode,
@@ -315,11 +391,11 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*Principal, error) {
 		return nil, ErrUnauthorized
 	}
 
-	cookie, err := r.Cookie(SessionCookieName)
-	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+	cookieVal, err := readUniqueCookie(r, s.sessionCookieName(r))
+	if err != nil {
 		return nil, ErrUnauthorized
 	}
-	sess, err := s.state.GetSessionByTokenHash(ctx, HashToken(cookie.Value))
+	sess, err := s.state.GetSessionByTokenHash(ctx, HashToken(cookieVal))
 	if err != nil || sess == nil {
 		return nil, ErrUnauthorized
 	}
@@ -369,6 +445,9 @@ func (s *Service) VerifyCSRF(r *http.Request, p *Principal) bool {
 
 // SetupTOTP generates a new TOTP secret (encrypted at rest until confirmed) and 10 one-time recovery codes.
 func (s *Service) SetupTOTP(ctx context.Context, u *state.User) (secret, otpauthURL string, recoveryCodes []string, err error) {
+	if existing, gerr := s.state.GetTOTP(ctx, u.ID); gerr == nil && existing != nil && existing.Enabled {
+		return "", "", nil, ErrTOTPAlreadyEnabled
+	}
 	key, err := totp.Generate(totp.GenerateOpts{
 		Issuer:      s.cfg.SiteName,
 		AccountName: u.Email,
@@ -476,36 +555,12 @@ func (s *Service) loadWebAuthnUser(ctx context.Context, u *state.User) (*webauth
 	return &webauthnUser{user: *u, creds: creds}, records, nil
 }
 
-func (s *Service) newWebAuthn(r *http.Request) (*webauthn.WebAuthn, error) {
+func (s *Service) newWebAuthn(_ *http.Request) (*webauthn.WebAuthn, error) {
 	rpID := "localhost"
 	origins := []string{}
-	if u, err := url.Parse(s.cfg.SiteURL); err == nil && u.Hostname() != "" {
+	if u, err := url.Parse(strings.TrimSpace(s.cfg.SiteURL)); err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https") {
 		rpID = u.Hostname()
 		origins = append(origins, u.Scheme+"://"+u.Host)
-	}
-	if r != nil {
-		if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
-			if ou, err := url.Parse(orig); err == nil && ou.Hostname() != "" {
-				origins = appendUnique(origins, ou.Scheme+"://"+ou.Host)
-				if rpID == "localhost" {
-					rpID = ou.Hostname()
-				}
-			}
-		}
-		if r.Host != "" {
-			hostOnly := r.Host
-			if idx := strings.LastIndex(hostOnly, ":"); idx > 0 {
-				hostOnly = hostOnly[:idx]
-			}
-			if rpID == "localhost" && hostOnly != "" {
-				rpID = hostOnly
-			}
-			scheme := "http"
-			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-				scheme = "https"
-			}
-			origins = appendUnique(origins, scheme+"://"+r.Host)
-		}
 	}
 	if len(origins) == 0 {
 		origins = []string{"http://localhost:3000"}
@@ -547,6 +602,7 @@ func (s *Service) BeginPasskeyRegistration(ctx context.Context, u *state.User, l
 	}
 	s.mu.Lock()
 	s.cleanupExpiredLocked()
+	evictOldestCeremony(s.regSessions)
 	s.regSessions[cid] = passkeyCeremony{
 		UserID:    u.ID,
 		Label:     strings.TrimSpace(label),
@@ -615,21 +671,18 @@ func (s *Service) BeginPasskeyLogin(ctx context.Context, email string, r *http.R
 	var sess *webauthn.SessionData
 	var userID uuid.UUID
 	if strings.TrimSpace(email) != "" {
-		u, err := s.state.GetUserByEmail(ctx, email)
-		if err != nil || u == nil {
-			return "", nil, ErrUnauthorized
+		u, uerr := s.state.GetUserByEmail(ctx, email)
+		if uerr == nil && u != nil {
+			wu, _, lerr := s.loadWebAuthnUser(ctx, u)
+			if lerr == nil && len(wu.creds) > 0 {
+				assertion, sess, err = wa.BeginLogin(wu)
+				userID = u.ID
+			}
 		}
-		wu, _, err := s.loadWebAuthnUser(ctx, u)
-		if err != nil {
-			return "", nil, err
-		}
-		if len(wu.creds) > 0 {
-			assertion, sess, err = wa.BeginLogin(wu)
-			userID = u.ID
-		} else {
-			assertion, sess, err = wa.BeginDiscoverableLogin()
-		}
-	} else {
+	}
+	if sess == nil && err == nil {
+		// Fall back to discoverable login when email is absent, unknown, or has no passkeys
+		// so account existence is never leaked.
 		assertion, sess, err = wa.BeginDiscoverableLogin()
 	}
 	if err != nil {
@@ -642,6 +695,7 @@ func (s *Service) BeginPasskeyLogin(ctx context.Context, email string, r *http.R
 	}
 	s.mu.Lock()
 	s.cleanupExpiredLocked()
+	evictOldestCeremony(s.loginSessions)
 	s.loginSessions[cid] = passkeyCeremony{
 		UserID:    userID,
 		Session:   *sess,
@@ -736,13 +790,42 @@ func (s *Service) cleanupExpiredLocked() {
 	}
 }
 
-func appendUnique(items []string, candidate string) []string {
-	for _, it := range items {
-		if it == candidate {
-			return items
+func (s *Service) evictOldestMFALocked() {
+	if len(s.mfaChallenges) < maxPendingCeremonies {
+		return
+	}
+	var oldestKey string
+	var oldestExp time.Time
+	first := true
+	for k, v := range s.mfaChallenges {
+		if first || v.ExpiresAt.Before(oldestExp) {
+			oldestKey = k
+			oldestExp = v.ExpiresAt
+			first = false
 		}
 	}
-	return append(items, candidate)
+	if !first {
+		delete(s.mfaChallenges, oldestKey)
+	}
+}
+
+func evictOldestCeremony(m map[string]passkeyCeremony) {
+	if len(m) < maxPendingCeremonies {
+		return
+	}
+	var oldestKey string
+	var oldestExp time.Time
+	first := true
+	for k, v := range m {
+		if first || v.ExpiresAt.Before(oldestExp) {
+			oldestKey = k
+			oldestExp = v.ExpiresAt
+			first = false
+		}
+	}
+	if !first {
+		delete(m, oldestKey)
+	}
 }
 
 func limitString(s string, max int) string {
@@ -753,16 +836,38 @@ func limitString(s string, max int) string {
 	return s[:max]
 }
 
-// RateLimiter provides thread-safe sliding-window request limiting per key.
+const defaultMaxRateLimitBuckets = 10000
+
+type rateBucket struct {
+	hits     []time.Time
+	lastSeen time.Time
+}
+
+// RateLimiter provides thread-safe sliding-window request limiting per key with bounded memory.
 type RateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string][]time.Time
+	mu         sync.Mutex
+	buckets    map[string]rateBucket
+	maxBuckets int
 }
 
 func NewRateLimiter() *RateLimiter {
-	return &RateLimiter{
-		buckets: make(map[string][]time.Time),
+	return NewBoundedRateLimiter(defaultMaxRateLimitBuckets)
+}
+
+func NewBoundedRateLimiter(maxBuckets int) *RateLimiter {
+	if maxBuckets <= 0 {
+		maxBuckets = defaultMaxRateLimitBuckets
 	}
+	return &RateLimiter{
+		buckets:    make(map[string]rateBucket),
+		maxBuckets: maxBuckets,
+	}
+}
+
+func (rl *RateLimiter) Len() int {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return len(rl.buckets)
 }
 
 func (rl *RateLimiter) Allow(key string, limit int, window time.Duration) bool {
@@ -775,7 +880,33 @@ func (rl *RateLimiter) Allow(key string, limit int, window time.Duration) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	hits := rl.buckets[key]
+	b, exists := rl.buckets[key]
+	if !exists && len(rl.buckets) >= rl.maxBuckets {
+		// Sweep entries whose last hit fell outside the active window first.
+		for k, existing := range rl.buckets {
+			if existing.lastSeen.Before(cutoff) {
+				delete(rl.buckets, k)
+			}
+		}
+		// If still at capacity under high-cardinality traffic, evict the oldest key.
+		if len(rl.buckets) >= rl.maxBuckets {
+			var oldestKey string
+			var oldestTime time.Time
+			first := true
+			for k, existing := range rl.buckets {
+				if first || existing.lastSeen.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = existing.lastSeen
+					first = false
+				}
+			}
+			if !first {
+				delete(rl.buckets, oldestKey)
+			}
+		}
+	}
+
+	hits := b.hits
 	kept := hits[:0]
 	for _, ts := range hits {
 		if ts.After(cutoff) {
@@ -783,10 +914,10 @@ func (rl *RateLimiter) Allow(key string, limit int, window time.Duration) bool {
 		}
 	}
 	if len(kept) >= limit {
-		rl.buckets[key] = kept
+		rl.buckets[key] = rateBucket{hits: kept, lastSeen: now}
 		return false
 	}
 	kept = append(kept, now)
-	rl.buckets[key] = kept
+	rl.buckets[key] = rateBucket{hits: kept, lastSeen: now}
 	return true
 }

@@ -37,15 +37,44 @@ type WriteAtomicResult struct {
 	RecoveryPath string
 }
 
+func validateContentRelPath(relPath string) (string, error) {
+	raw := strings.TrimSpace(relPath)
+	if raw == "" || strings.Contains(raw, "\\") || strings.ContainsRune(raw, '\x00') {
+		return "", fmt.Errorf("invalid relative path %q", relPath)
+	}
+	cleanRel := filepath.ToSlash(filepath.Clean(raw))
+	if strings.HasPrefix(cleanRel, "..") || strings.HasPrefix(cleanRel, "/") || filepath.IsAbs(cleanRel) {
+		return "", fmt.Errorf("invalid relative path %q", relPath)
+	}
+	parts := strings.Split(cleanRel, "/")
+	if len(parts) < 2 {
+		return "", fmt.Errorf("relative path %q must live under posts/, notes/, or projects/", relPath)
+	}
+	switch parts[0] {
+	case "posts", "notes", "projects":
+	default:
+		return "", fmt.Errorf("unsupported content collection %q in path %q", parts[0], relPath)
+	}
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+			return "", fmt.Errorf("invalid path segment %q in %q", seg, relPath)
+		}
+	}
+	if !strings.HasSuffix(strings.ToLower(cleanRel), ".md") {
+		return "", fmt.Errorf("content path %q must end with .md", relPath)
+	}
+	return cleanRel, nil
+}
+
 // WriteAtomic persists a Markdown document using PID advisory locking, pre-write recovery backup,
 // temp file write + fsync, atomic rename, and parent directory fsync.
 func WriteAtomic(opts WriteAtomicOptions) (*WriteAtomicResult, error) {
 	if strings.TrimSpace(opts.ContentDir) == "" || strings.TrimSpace(opts.RelativePath) == "" {
 		return nil, fmt.Errorf("ContentDir and RelativePath are required")
 	}
-	cleanRel := filepath.ToSlash(filepath.Clean(opts.RelativePath))
-	if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
-		return nil, fmt.Errorf("invalid relative path %q", opts.RelativePath)
+	cleanRel, err := validateContentRelPath(opts.RelativePath)
+	if err != nil {
+		return nil, err
 	}
 
 	target := filepath.Join(opts.ContentDir, filepath.FromSlash(cleanRel))
@@ -127,9 +156,9 @@ func DeleteDocumentFile(contentDir, relPath string) error {
 	if strings.TrimSpace(contentDir) == "" || strings.TrimSpace(relPath) == "" {
 		return fmt.Errorf("ContentDir and RelativePath are required")
 	}
-	cleanRel := filepath.ToSlash(filepath.Clean(relPath))
-	if strings.HasPrefix(cleanRel, "..") || strings.HasPrefix(cleanRel, "/") || filepath.IsAbs(cleanRel) {
-		return fmt.Errorf("invalid relative path %q", relPath)
+	cleanRel, err := validateContentRelPath(relPath)
+	if err != nil {
+		return err
 	}
 
 	target := filepath.Join(contentDir, filepath.FromSlash(cleanRel))

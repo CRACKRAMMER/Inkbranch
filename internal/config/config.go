@@ -21,6 +21,7 @@ type Config struct {
 	DatabasePoolMax    int32
 	SessionSecret      string
 	TrustProxy         bool
+	TrustedIPHeader    string
 	ContentDir         string
 	UploadsDir         string
 	BackupsDir         string
@@ -88,6 +89,7 @@ func Load() (*Config, error) {
 		DatabasePoolMax:           int32(getEnvInt("DATABASE_POOL_MAX", 4)),
 		SessionSecret:             strings.TrimSpace(os.Getenv("SESSION_SECRET")),
 		TrustProxy:              getEnvBool("TRUST_PROXY", true),
+		TrustedIPHeader:         getEnvOr("TRUSTED_IP_HEADER", "CF-Connecting-IP"),
 		ContentDir:              getEnvOr("CONTENT_DIR", "./content"),
 		UploadsDir:              getEnvOr("UPLOADS_DIR", "./uploads"),
 		BackupsDir:              getEnvOr("BACKUPS_DIR", "./backups"),

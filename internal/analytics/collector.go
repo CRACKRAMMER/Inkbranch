@@ -31,10 +31,7 @@ func Collect(ctx context.Context, st state.Store, secretKey []byte, r *http.Requ
 		cleanPath = cleanPath[:512]
 	}
 
-	ip := strings.TrimSpace(r.RemoteAddr)
-	if idx := strings.LastIndex(ip, ":"); idx > 0 && !strings.Contains(ip[idx:], "]") {
-		ip = ip[:idx]
-	}
+	ip := auth.ExtractClientIP(r.RemoteAddr)
 	ua := r.UserAgent()
 	visitorHash := auth.DailyRotatingHash(secretKey, "visitor", ip+"|"+ua, time.Now().UTC())
 

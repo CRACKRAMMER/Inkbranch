@@ -29,6 +29,7 @@ import {
   sendAnalyticsBeacon,
 } from '../lib/api'
 import { collectionLabel, formatDateLong, langLabel, projectStatusMeta } from '../lib/format'
+import { getInitialSiteInfo } from '../lib/preload'
 import {
   ensureChromaStylesheet,
   getReadingFont,
@@ -505,9 +506,11 @@ export function ArticleWorkbench({
 
             {!isPreview ? (
               <>
-                <div className="mt-8">
-                  <NewsletterBox lang={doc.lang} />
-                </div>
+                {getInitialSiteInfo().newsletterEnabled ? (
+                  <div className="mt-8">
+                    <NewsletterBox lang={doc.lang} />
+                  </div>
+                ) : null}
                 <CommentsSection
                   contentType={doc.type}
                   slug={doc.slug}

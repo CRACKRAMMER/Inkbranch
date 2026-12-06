@@ -209,7 +209,11 @@ func RestoreBackup(ctx context.Context, cfg *config.Config, st state.Store, stor
 	tr := tar.NewReader(zr)
 	files := make(map[string][]byte)
 	var totalBytes int64
-	const maxRestoreBytes = 512 << 20 // 512 MiB safety ceiling
+	var fileCount int
+	const (
+		maxRestoreBytes = 512 << 20 // 512 MiB safety ceiling
+		maxRestoreFiles = 10000     // Prevent zip-bomb/inode-exhaustion with huge file counts
+	)
 
 	for {
 		hdr, err := tr.Next()
@@ -225,18 +229,29 @@ func RestoreBackup(ctx context.Context, cfg *config.Config, st state.Store, stor
 		if hdr.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("unsafe tar entry type for %q (symlinks/special files rejected)", hdr.Name)
 		}
+		if hdr.Size < 0 {
+			return nil, fmt.Errorf("invalid negative tar entry size for %q", hdr.Name)
+		}
 		cleanName, ok := sanitizeArchiveEntryPath(hdr.Name)
 		if !ok {
 			return nil, fmt.Errorf("unsafe archive entry path %q", hdr.Name)
 		}
-		totalBytes += hdr.Size
-		if totalBytes > maxRestoreBytes {
+		fileCount++
+		if fileCount > maxRestoreFiles {
+			return nil, fmt.Errorf("archive exceeds max restore file limit (%d)", maxRestoreFiles)
+		}
+		remaining := maxRestoreBytes - totalBytes
+		if hdr.Size > remaining {
 			return nil, fmt.Errorf("archive exceeds max restore size limit")
 		}
-		data, err := io.ReadAll(io.LimitReader(tr, maxRestoreBytes))
+		data, err := io.ReadAll(io.LimitReader(tr, remaining+1))
 		if err != nil {
 			return nil, fmt.Errorf("read entry %q: %w", cleanName, err)
 		}
+		if int64(len(data)) > remaining {
+			return nil, fmt.Errorf("archive exceeds max restore size limit")
+		}
+		totalBytes += int64(len(data))
 		files[cleanName] = data
 	}
 

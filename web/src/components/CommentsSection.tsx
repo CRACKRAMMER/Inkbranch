@@ -117,6 +117,7 @@ export function CommentsSection({
   const errorId = useId()
   const { data: authMe, isLoading: authLoading } = usePublicAuth()
   const requiresCitadel = Boolean(authMe?.usesCitadel)
+  const loginPolicy = authMe?.loginPolicy ?? 'open'
   const authBrand = normalizeAuthBrand(authMe?.authBrand ?? readInitialAuthBrand())
   const authBrandName = authBrand.name
 
@@ -263,33 +264,41 @@ export function CommentsSection({
         {requiresCitadel && authLoading ? (
           <div className="mt-4 h-24 animate-pulse rounded-xl bg-[var(--bg-elevated)]" />
         ) : requiresCitadel && (!authMe?.authenticated || !authMe.user) ? (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-4">
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-[var(--text-primary)]">
-                请先登录 {authBrandName} 账号后发表评论
-              </p>
-              <p className="text-xs text-[var(--text-secondary)]">
-                登录后将自动绑定你的 {authBrandName} 身份与邮箱通知设置，评论后将直接跳转回此处。
-              </p>
+          loginPolicy === 'disabled' ? (
+            <div className="mt-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-4 text-xs text-[var(--text-secondary)]">
+              当前站点暂未开放公开账号登录评论。
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <a
-                href={buildPublicLoginUrl(loginReturnTarget)}
-                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
-              >
-                <AuthBrandIcon brand={authBrand} variant="mono" size={16} />
-                <span>登录 {authBrandName} 并评论</span>
-              </a>
-              {authMe?.registrationEnabled && (
+          ) : (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-4">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">
+                  请先登录 {authBrandName} 账号后发表评论
+                </p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {loginPolicy === 'grant_required'
+                    ? `当前站点已开启受邀访问，需已授权的 ${authBrandName} 账号登录评论。`
+                    : `登录后将自动绑定你的 ${authBrandName} 身份与邮箱通知设置，评论后将直接跳转回此处。`}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <a
-                  href={buildPublicRegisterUrl(loginReturnTarget)}
-                  className="inline-flex min-h-10 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  href={buildPublicLoginUrl(loginReturnTarget)}
+                  className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                 >
-                  注册 {authBrandName}
+                  <AuthBrandIcon brand={authBrand} variant="mono" size={16} />
+                  <span>登录 {authBrandName} 并评论</span>
                 </a>
-              )}
+                {authMe?.registrationEnabled && (
+                  <a
+                    href={buildPublicRegisterUrl(loginReturnTarget)}
+                    className="inline-flex min-h-10 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  >
+                    注册 {authBrandName}
+                  </a>
+                )}
+              </div>
             </div>
-          </div>
+          )
         ) : (
         <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-4">
           {requiresCitadel && authMe?.user ? (

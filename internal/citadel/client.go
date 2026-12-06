@@ -197,6 +197,7 @@ type Client struct {
 	logger             *slog.Logger
 
 	policyMu               sync.RWMutex
+	liveLoginPolicy        string
 	liveRegistrationPolicy string
 
 	cacheMu         sync.RWMutex
@@ -244,6 +245,7 @@ func NewClient(cfg Config, logger *slog.Logger) *Client {
 		siteURL:                siteURL,
 		upstreamURL:            upstreamURL,
 		registrationPolicy:     regPolicy,
+		liveLoginPolicy:        "open",
 		liveRegistrationPolicy: regPolicy,
 		brandNameOverride:      strings.TrimSpace(cfg.BrandNameOverride),
 		httpClient:             httpClient,
@@ -252,6 +254,33 @@ func NewClient(cfg Config, logger *slog.Logger) *Client {
 		refreshInFlight:        make(map[string]*refreshCall),
 		refreshCache:           make(map[string]cachedRefresh),
 	}
+}
+
+// LiveLoginPolicy returns the latest login_policy synchronized from Citadel
+// ("open", "grant_required", or "disabled"; defaults to "open" before registration completes).
+func (c *Client) LiveLoginPolicy() string {
+	if c == nil {
+		return "open"
+	}
+	c.policyMu.RLock()
+	p := c.liveLoginPolicy
+	c.policyMu.RUnlock()
+	if p == "" {
+		return "open"
+	}
+	return p
+}
+
+func (c *Client) setLiveLoginPolicy(policy string) {
+	p := strings.ToLower(strings.TrimSpace(policy))
+	switch p {
+	case "open", "grant_required", "disabled":
+	default:
+		return
+	}
+	c.policyMu.Lock()
+	c.liveLoginPolicy = p
+	c.policyMu.Unlock()
 }
 
 // LiveRegistrationPolicy returns the latest registration policy synchronized from Citadel
@@ -355,6 +384,9 @@ func (c *Client) RegisterApp(ctx context.Context) (*RegisterResponse, error) {
 	var out RegisterResponse
 	if err := c.doInternalJSON(ctx, http.MethodPost, "/internal/v1/apps/register", payload, true, &out); err != nil {
 		return nil, err
+	}
+	if out.LoginPolicy != "" {
+		c.setLiveLoginPolicy(out.LoginPolicy)
 	}
 	if out.RegistrationPolicy != "" {
 		c.setLiveRegistrationPolicy(out.RegistrationPolicy)

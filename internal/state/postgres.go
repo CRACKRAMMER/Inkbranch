@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -1153,18 +1154,6 @@ func (p *PostgresStore) UpdateFriendLink(ctx context.Context, rec FriendLinkReco
 	return nil
 }
 
-func (p *PostgresStore) UpdateFriendFeedCheck(ctx context.Context, id uuid.UUID, status, etag, lastModified string, checkedAt time.Time) error {
-	_, err := p.pool.Exec(ctx, `
-		UPDATE friend_links
-		SET status = CASE WHEN $1 <> '' THEN $1 ELSE status END,
-		    etag = $2,
-		    last_modified = $3,
-		    last_checked_at = $4
-		WHERE id = $5
-	`, status, etag, lastModified, checkedAt.UTC(), id)
-	return err
-}
-
 func (p *PostgresStore) ListFriendLinks(ctx context.Context, status string) ([]FriendLinkRecord, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT id, name, url, feed_url, avatar_url, description, group_name, status, sort_order, etag, last_modified, last_checked_at, created_at
@@ -1189,54 +1178,6 @@ func (p *PostgresStore) ListFriendLinks(ctx context.Context, status string) ([]F
 func (p *PostgresStore) DeleteFriendLink(ctx context.Context, id uuid.UUID) error {
 	_, err := p.pool.Exec(ctx, `DELETE FROM friend_links WHERE id = $1`, id)
 	return err
-}
-
-func (p *PostgresStore) UpsertFriendFeedItems(ctx context.Context, items []FriendFeedRecord) error {
-	for _, item := range items {
-		if item.ID == uuid.Nil {
-			item.ID = uuid.New()
-		}
-		if _, err := p.pool.Exec(ctx, `
-			INSERT INTO friend_feeds (id, friend_id, item_guid, title, link, summary, published_at, fetched_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, now())
-			ON CONFLICT (friend_id, item_guid) DO UPDATE SET
-				title = EXCLUDED.title,
-				link = EXCLUDED.link,
-				summary = EXCLUDED.summary,
-				published_at = EXCLUDED.published_at,
-				fetched_at = now()
-		`, item.ID, item.FriendID, item.ItemGUID, item.Title, item.Link, item.Summary, item.PublishedAt.UTC()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (p *PostgresStore) ListFriendFeedItems(ctx context.Context, limit int) ([]FriendFeedRecord, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 30
-	}
-	rows, err := p.pool.Query(ctx, `
-		SELECT ff.id, ff.friend_id, fl.name, fl.url, fl.avatar_url, ff.item_guid, ff.title, ff.link, ff.summary, ff.published_at, ff.fetched_at
-		FROM friend_feeds ff
-		JOIN friend_links fl ON fl.id = ff.friend_id
-		WHERE fl.status IN ('active', 'unreachable')
-		ORDER BY ff.published_at DESC
-		LIMIT $1
-	`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []FriendFeedRecord
-	for rows.Next() {
-		var item FriendFeedRecord
-		if err := rows.Scan(&item.ID, &item.FriendID, &item.FriendName, &item.FriendURL, &item.FriendAvatar, &item.ItemGUID, &item.Title, &item.Link, &item.Summary, &item.PublishedAt, &item.FetchedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
 }
 
 func (p *PostgresStore) GetAllSettings(ctx context.Context) (map[string]json.RawMessage, error) {
@@ -1490,18 +1431,42 @@ func (p *PostgresStore) ImportSnapshot(ctx context.Context, snap *StateSnapshot)
 	if snap == nil {
 		return nil
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin snapshot import transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
 	for k, v := range snap.Settings {
-		if err := p.SetSetting(ctx, k, v); err != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO site_settings (key, value_json, updated_at)
+			VALUES ($1, $2, now())
+			ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()
+		`, k, v); err != nil {
 			return err
 		}
 	}
 	for _, r := range snap.Redirects {
-		if err := p.CreateRedirect(ctx, r); err != nil {
+		id := r.ID
+		if id == uuid.Nil {
+			id = uuid.New()
+		}
+		statusCode := r.StatusCode
+		if statusCode == 0 {
+			statusCode = 301
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO redirects (id, source_path, target_path, status_code, hits, created_at)
+			VALUES ($1, $2, $3, $4, $5, now())
+			ON CONFLICT (source_path) DO UPDATE SET target_path = EXCLUDED.target_path, status_code = EXCLUDED.status_code
+		`, id, r.SourcePath, r.TargetPath, statusCode, r.Hits); err != nil {
 			return err
 		}
 	}
 	for _, f := range snap.FriendLinks {
-		if _, err := p.pool.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO friend_links (id, name, url, feed_url, avatar_url, description, group_name, status, sort_order, created_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			ON CONFLICT (url) DO UPDATE SET
@@ -1513,7 +1478,7 @@ func (p *PostgresStore) ImportSnapshot(ctx context.Context, snap *StateSnapshot)
 		}
 	}
 	for _, c := range snap.Comments {
-		if _, err := p.pool.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO comments (id, content_type, content_slug, parent_id, author_name, author_email_hash, author_url, is_admin, body_markdown, body_html, status, pinned, notify_reply, notify_email_enc, ip_hash, created_at, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 			ON CONFLICT (id) DO NOTHING
@@ -1522,12 +1487,26 @@ func (p *PostgresStore) ImportSnapshot(ctx context.Context, snap *StateSnapshot)
 		}
 	}
 	for _, s := range snap.Subscribers {
-		if _, err := p.UpsertSubscriber(ctx, s); err != nil {
+		id := s.ID
+		if id == uuid.Nil {
+			id = uuid.New()
+		}
+		email := strings.ToLower(strings.TrimSpace(s.Email))
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO subscribers (id, email, status, confirm_token, unsubscribe_token, confirmed_at, unsubscribed_at, created_at)
+			VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, now())
+			ON CONFLICT (email) DO UPDATE SET
+				status = EXCLUDED.status,
+				confirm_token = EXCLUDED.confirm_token,
+				unsubscribe_token = EXCLUDED.unsubscribe_token,
+				confirmed_at = EXCLUDED.confirmed_at,
+				unsubscribed_at = EXCLUDED.unsubscribed_at
+		`, id, email, s.Status, s.ConfirmToken, s.UnsubscribeToken, s.ConfirmedAt, s.UnsubscribedAt); err != nil {
 			return err
 		}
 	}
 	for _, n := range snap.Newsletters {
-		if _, err := p.pool.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO newsletters (id, subject, body_markdown, body_html, content_type, content_slug, status, sent_count, failed_count, sent_at, created_at)
 			VALUES ($1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), $7, $8, $9, $10, $11)
 			ON CONFLICT (id) DO NOTHING
@@ -1539,7 +1518,7 @@ func (p *PostgresStore) ImportSnapshot(ctx context.Context, snap *StateSnapshot)
 		if len(a.VariantsJSON) == 0 {
 			a.VariantsJSON = []byte("{}")
 		}
-		if _, err := p.pool.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO assets (id, storage_driver, storage_key, public_url, filename, mime_type, byte_size, width, height, thumbhash, exif_stripped, alt_text, variants_json, created_by, created_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11, $12, $13, $14, $15)
 			ON CONFLICT (storage_key) DO NOTHING
@@ -1547,5 +1526,5 @@ func (p *PostgresStore) ImportSnapshot(ctx context.Context, snap *StateSnapshot)
 			return err
 		}
 	}
-	return nil
+	return tx.Commit(ctx)
 }

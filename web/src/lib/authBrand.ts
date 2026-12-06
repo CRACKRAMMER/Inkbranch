@@ -73,6 +73,17 @@ export function readInitialAuthBrand(): AuthBrandInfo {
         // Fall through to preload or default
       }
     }
+    const preloadEl = document.getElementById('inkbranch-preload')
+    if (preloadEl?.textContent) {
+      try {
+        const parsed = JSON.parse(preloadEl.textContent) as { authBrand?: Partial<AuthBrandInfo> }
+        if (parsed?.authBrand) {
+          return normalizeAuthBrand(parsed.authBrand)
+        }
+      } catch {
+        // Fall through to legacy global or default
+      }
+    }
   }
   if (typeof window !== 'undefined' && window.__INKBRANCH_DATA__?.authBrand) {
     return normalizeAuthBrand(window.__INKBRANCH_DATA__.authBrand)

@@ -291,6 +291,10 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, http.StatusForbidden, "Local login disabled", "Please sign in via Citadel.")
 		return
 	}
+	if !s.auth.AllowRate("passkey_login", s.auth.ClientIPHash(r), 15, 10*time.Minute) {
+		writeAPIError(w, http.StatusTooManyRequests, "Too many attempts", "Please wait before trying again.")
+		return
+	}
 	var body struct {
 		Email string `json:"email"`
 	}
@@ -314,6 +318,10 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "no-store")
 	if s.cfg.AuthMode == config.AuthModeCitadelOnly {
 		writeAPIError(w, http.StatusForbidden, "Local login disabled", "Please sign in via Citadel.")
+		return
+	}
+	if !s.auth.AllowRate("passkey_login", s.auth.ClientIPHash(r), 15, 10*time.Minute) {
+		writeAPIError(w, http.StatusTooManyRequests, "Too many attempts", "Please wait before trying again.")
 		return
 	}
 	cid := strings.TrimSpace(r.URL.Query().Get("ceremonyId"))
@@ -546,6 +554,10 @@ func (s *Server) handleAdminSaveContent(w http.ResponseWriter, r *http.Request, 
 	var prevDoc *content.Document
 	if prevPath != "" {
 		prevDoc, _ = s.store.GetByPath(prevPath)
+		if prevPath != relPath && prevDoc == nil {
+			writeAPIError(w, http.StatusBadRequest, "Invalid previousPath", "Previous document path does not match an existing indexed document.")
+			return
+		}
 	} else {
 		prevDoc, _ = s.store.GetByPath(relPath)
 	}
@@ -568,14 +580,15 @@ func (s *Server) handleAdminSaveContent(w http.ResponseWriter, r *http.Request, 
 	}
 
 	var autoRedirectCreated string
-	if prevPath != "" && prevPath != relPath {
-		_ = s.state.MigrateContentPath(r.Context(), prevPath, relPath)
-		_ = content.DeleteDocumentFile(s.cfg.ContentDir, prevPath)
+	if prevPath != "" && prevPath != relPath && prevDoc != nil {
+		verifiedOldPath := prevDoc.RelativePath
+		_ = s.state.MigrateContentPath(r.Context(), verifiedOldPath, relPath)
+		_ = content.DeleteDocumentFile(s.cfg.ContentDir, verifiedOldPath)
 		createRedir := true
 		if body.CreateRedirectOnRename != nil {
 			createRedir = *body.CreateRedirectOnRename
 		}
-		if createRedir && prevDoc != nil {
+		if createRedir {
 			oldURL := prevDoc.CanonicalURL()
 			newURL := (&content.Document{Type: ct, Slug: derived.Slug}).CanonicalURL()
 			existing, _ := s.state.ListRedirects(r.Context())
@@ -1123,6 +1136,16 @@ func (s *Server) handleAdminSaveFriend(w http.ResponseWriter, r *http.Request, _
 		writeAPIError(w, http.StatusBadRequest, "name and url are required", "")
 		return
 	}
+	allowPriv := s.webhooks != nil && s.webhooks.AllowPrivateForTest
+	if _, err := community.ValidatePublicURL(body.URL, allowPriv); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "Invalid friend URL", err.Error())
+		return
+	}
+	avatarURL, err := community.ValidateOptionalPublicURL(body.AvatarURL, allowPriv)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "Invalid avatar URL", err.Error())
+		return
+	}
 	if body.Status == "" {
 		body.Status = "active"
 	}
@@ -1133,7 +1156,7 @@ func (s *Server) handleAdminSaveFriend(w http.ResponseWriter, r *http.Request, _
 		ID:          uuid.New(),
 		Name:        strings.TrimSpace(body.Name),
 		URL:         strings.TrimSpace(body.URL),
-		AvatarURL:   strings.TrimSpace(body.AvatarURL),
+		AvatarURL:   avatarURL,
 		Description: strings.TrimSpace(body.Description),
 		GroupName:   strings.TrimSpace(body.GroupName),
 		Status:      body.Status,
@@ -1171,14 +1194,25 @@ func (s *Server) handleAdminUpdateFriend(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusBadRequest, "Invalid JSON", err.Error())
 		return
 	}
+	allowPriv := s.webhooks != nil && s.webhooks.AllowPrivateForTest
 	if body.Name != nil {
 		existing.Name = strings.TrimSpace(*body.Name)
 	}
 	if body.URL != nil {
-		existing.URL = strings.TrimSpace(*body.URL)
+		candidate := strings.TrimSpace(*body.URL)
+		if _, err := community.ValidatePublicURL(candidate, allowPriv); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "Invalid friend URL", err.Error())
+			return
+		}
+		existing.URL = candidate
 	}
 	if body.AvatarURL != nil {
-		existing.AvatarURL = strings.TrimSpace(*body.AvatarURL)
+		avatarURL, err := community.ValidateOptionalPublicURL(*body.AvatarURL, allowPriv)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "Invalid avatar URL", err.Error())
+			return
+		}
+		existing.AvatarURL = avatarURL
 	}
 	if body.Description != nil {
 		existing.Description = strings.TrimSpace(*body.Description)
@@ -1659,12 +1693,12 @@ func (s *Server) handleAdminChangePassword(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusBadRequest, "Invalid JSON", err.Error())
 		return
 	}
-	ok, err := auth.VerifyPassword(body.CurrentPassword, p.User.PasswordHash)
+	ok, err := auth.VerifyPasswordCtx(r.Context(), body.CurrentPassword, p.User.PasswordHash)
 	if err != nil || !ok {
 		writeAPIError(w, http.StatusUnauthorized, "Current password is incorrect", "")
 		return
 	}
-	newHash, err := auth.HashPassword(body.NewPassword)
+	newHash, err := auth.HashPasswordCtx(r.Context(), body.NewPassword)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "Invalid new password", err.Error())
 		return
@@ -1685,6 +1719,10 @@ func (s *Server) handleAdminChangePassword(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleAdminSetupTOTP(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
 	secret, otpURL, codes, err := s.auth.SetupTOTP(r.Context(), p.User)
 	if err != nil {
+		if errors.Is(err, auth.ErrTOTPAlreadyEnabled) {
+			writeAPIError(w, http.StatusConflict, "TOTP already enabled", "Disable existing TOTP before generating a new secret.")
+			return
+		}
 		writeAPIError(w, http.StatusInternalServerError, "Failed to initialize TOTP", err.Error())
 		return
 	}

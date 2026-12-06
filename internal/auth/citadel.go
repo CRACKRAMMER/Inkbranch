@@ -25,6 +25,7 @@ import (
 
 const (
 	PKCECookieName              = "ibr_pkce"
+	SecurePKCECookieName        = "__Secure-ibr_pkce"
 	ReaderSessionCookieName     = "ibr_reader"
 	HostReaderSessionCookieName = "__Host-ibr_reader"
 
@@ -395,7 +396,37 @@ func (s *Service) IsRequestHTTPS(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
 }
 
-// SetPKCECookie encrypts and writes transient PKCE state into an HttpOnly SameSite=Lax cookie.
+func (s *Service) pkceCookieName(r *http.Request) string {
+	if s.IsRequestHTTPS(r) {
+		return SecurePKCECookieName
+	}
+	return PKCECookieName
+}
+
+func readUniqueCookie(r *http.Request, name string) (string, error) {
+	if r == nil {
+		return "", ErrUnauthorized
+	}
+	var val string
+	matches := 0
+	for _, c := range r.Cookies() {
+		if c.Name != name {
+			continue
+		}
+		matches++
+		if matches > 1 {
+			return "", ErrUnauthorized
+		}
+		val = strings.TrimSpace(c.Value)
+	}
+	if matches != 1 || val == "" {
+		return "", ErrUnauthorized
+	}
+	return val, nil
+}
+
+// SetPKCECookie encrypts and writes transient PKCE state into an HttpOnly SameSite=Lax cookie
+// using the __Secure- prefix on HTTPS deployments.
 func (s *Service) SetPKCECookie(w http.ResponseWriter, r *http.Request, st PKCEState) error {
 	if st.ExpiresAt.IsZero() {
 		st.ExpiresAt = time.Now().UTC().Add(pkceCookieTTL)
@@ -404,12 +435,13 @@ func (s *Service) SetPKCECookie(w http.ResponseWriter, r *http.Request, st PKCES
 	if err != nil {
 		return err
 	}
+	isHTTPS := s.IsRequestHTTPS(r)
 	http.SetCookie(w, &http.Cookie{
-		Name:     PKCECookieName,
+		Name:     s.pkceCookieName(r),
 		Value:    val,
 		Path:     "/api/v1/public/auth",
 		HttpOnly: true,
-		Secure:   s.IsRequestHTTPS(r),
+		Secure:   isHTTPS,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(pkceCookieTTL.Seconds()),
 		Expires:  st.ExpiresAt,
@@ -417,14 +449,14 @@ func (s *Service) SetPKCECookie(w http.ResponseWriter, r *http.Request, st PKCES
 	return nil
 }
 
-// ReadPKCECookie decrypts and validates the transient PKCE cookie.
+// ReadPKCECookie decrypts and validates the transient PKCE cookie (rejecting duplicate cookies).
 func (s *Service) ReadPKCECookie(r *http.Request) (*PKCEState, error) {
-	c, err := r.Cookie(PKCECookieName)
-	if err != nil || strings.TrimSpace(c.Value) == "" {
+	rawVal, err := readUniqueCookie(r, s.pkceCookieName(r))
+	if err != nil {
 		return nil, ErrUnauthorized
 	}
 	var st PKCEState
-	if err := s.unsealPayload(c.Value, &st); err != nil {
+	if err := s.unsealPayload(rawVal, &st); err != nil {
 		return nil, ErrUnauthorized
 	}
 	if st.State == "" || st.Verifier == "" || time.Now().UTC().After(st.ExpiresAt) {
@@ -434,14 +466,27 @@ func (s *Service) ReadPKCECookie(r *http.Request) (*PKCEState, error) {
 	return &st, nil
 }
 
-// ClearPKCECookie expires the transient PKCE cookie.
+// ClearPKCECookie expires both the __Secure- HTTPS PKCE cookie and legacy PKCE cookie.
 func (s *Service) ClearPKCECookie(w http.ResponseWriter, r *http.Request) {
+	isHTTPS := s.IsRequestHTTPS(r)
+	if isHTTPS {
+		http.SetCookie(w, &http.Cookie{
+			Name:     SecurePKCECookieName,
+			Value:    "",
+			Path:     "/api/v1/public/auth",
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   -1,
+			Expires:  time.Unix(0, 0).UTC(),
+		})
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     PKCECookieName,
 		Value:    "",
 		Path:     "/api/v1/public/auth",
 		HttpOnly: true,
-		Secure:   s.IsRequestHTTPS(r),
+		Secure:   isHTTPS,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 		Expires:  time.Unix(0, 0).UTC(),

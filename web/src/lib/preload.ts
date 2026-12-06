@@ -11,6 +11,7 @@ const DEFAULT_SITE: SiteInfo = {
   name: 'Inkbranch · 墨枝',
   description: 'Personal Knowledge System & Modern Publishing Platform',
   url: '',
+  newsletterEnabled: false,
 }
 
 let cachedPreload: PreloadEnvelope | undefined
@@ -18,6 +19,17 @@ let cachedPreload: PreloadEnvelope | undefined
 function readPreloadOnce(): PreloadEnvelope | undefined {
   if (cachedPreload !== undefined) {
     return cachedPreload
+  }
+  if (typeof document !== 'undefined') {
+    const el = document.getElementById('inkbranch-preload')
+    if (el?.textContent) {
+      try {
+        cachedPreload = JSON.parse(el.textContent) as PreloadEnvelope
+        return cachedPreload
+      } catch {
+        // Fall through to legacy window global if present
+      }
+    }
   }
   if (typeof window !== 'undefined' && window.__INKBRANCH_DATA__) {
     cachedPreload = window.__INKBRANCH_DATA__

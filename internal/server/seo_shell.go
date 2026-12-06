@@ -382,7 +382,7 @@ func renderPreloadScript(preload preloadEnvelope) string {
 	if err != nil {
 		return ""
 	}
-	return `<script>window.__INKBRANCH_DATA__ = ` + string(raw) + `;</script>`
+	return `<script id="inkbranch-preload" type="application/json">` + string(raw) + `</script>`
 }
 
 func renderBlogStudioHTML(rawHTML []byte, brand citadel.Branding) []byte {
@@ -551,11 +551,16 @@ func (s *Server) buildHomeNoscriptHTML(home HomeBody) string {
 	return b.String()
 }
 
+func (s *Server) newsletterEnabled() bool {
+	return s.mailer != nil && s.mailer.Configured()
+}
+
 func (s *Server) siteInfo() SiteInfo {
 	return SiteInfo{
-		Name:        s.cfg.SiteName,
-		Description: s.cfg.SiteDescription,
-		URL:         s.cfg.SiteURL,
+		Name:              s.cfg.SiteName,
+		Description:       s.cfg.SiteDescription,
+		URL:               s.cfg.SiteURL,
+		NewsletterEnabled: s.newsletterEnabled(),
 	}
 }
 

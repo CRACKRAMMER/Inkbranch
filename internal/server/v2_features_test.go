@@ -199,7 +199,7 @@ func (h *v2TestHarness) doJSON(method, target string, payload any, cookie *http.
 
 func findSessionCookie(rec *httptest.ResponseRecorder) *http.Cookie {
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == auth.SessionCookieName && c.Value != "" {
+		if (c.Name == auth.HostSessionCookieName || c.Name == auth.SessionCookieName) && c.Value != "" {
 			return c
 		}
 	}

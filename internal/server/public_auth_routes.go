@@ -158,11 +158,15 @@ func (s *Server) handlePublicAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	brand := s.authBranding(r.Context())
+	loginPolicy := "open"
 	registrationEnabled := false
-	if s.cfg.UsesCitadel() && brand.AllowRegistration {
+	if s.cfg.UsesCitadel() {
 		if cit := s.auth.Citadel(); cit != nil {
-			registrationEnabled = cit.LiveRegistrationPolicy() == "open" || s.cfg.CitadelShowRegister
-		} else {
+			loginPolicy = cit.LiveLoginPolicy()
+			if brand.AllowRegistration {
+				registrationEnabled = cit.LiveRegistrationPolicy() == "open" || s.cfg.CitadelShowRegister
+			}
+		} else if brand.AllowRegistration {
 			registrationEnabled = s.cfg.CitadelShowRegister
 		}
 	}
@@ -173,6 +177,7 @@ func (s *Server) handlePublicAuthMe(w http.ResponseWriter, r *http.Request) {
 		"citadelPublicUrl":    s.cfg.CitadelPublicURL,
 		"studioUrl":           studioURL,
 		"authBrand":           brand,
+		"loginPolicy":         loginPolicy,
 		"allowRegistration":   brand.AllowRegistration,
 		"registrationEnabled": registrationEnabled,
 		"authenticated":       false,

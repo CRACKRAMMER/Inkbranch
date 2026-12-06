@@ -167,12 +167,15 @@ func (s *Server) handleCreateComment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if cit := s.auth.Citadel(); cit != nil {
-			if intro, ierr := cit.IntrospectToken(r.Context(), reader.AccessToken); ierr == nil && intro != nil {
-				if !intro.Active || (!intro.AllowLogin && !strings.EqualFold(intro.User.GlobalRole, "super_admin")) {
-					s.auth.ClearReaderSessionCookie(w, r)
-					writeAPIError(w, http.StatusUnauthorized, "Authentication required", "Citadel 会话已失效，请重新登录。")
-					return
-				}
+			intro, ierr := cit.IntrospectToken(r.Context(), reader.AccessToken)
+			if ierr != nil {
+				writeAPIError(w, http.StatusServiceUnavailable, "Identity check unavailable", "身份校验服务暂不可用，请稍后重试。")
+				return
+			}
+			if intro == nil || !intro.Active || (!intro.AllowLogin && !strings.EqualFold(intro.User.GlobalRole, "super_admin")) {
+				s.auth.ClearReaderSessionCookie(w, r)
+				writeAPIError(w, http.StatusUnauthorized, "Authentication required", "会话已失效，请重新登录。")
+				return
 			}
 		}
 	}
@@ -499,6 +502,10 @@ func (s *Server) handleApplyFriend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNewsletterSubscribe(w http.ResponseWriter, r *http.Request) {
+	if !s.newsletterEnabled() {
+		writeAPIError(w, http.StatusServiceUnavailable, "Newsletter unavailable", "本站暂未启用邮件订阅功能。")
+		return
+	}
 	var body struct {
 		Email          string `json:"email"`
 		Lang           string `json:"lang"`

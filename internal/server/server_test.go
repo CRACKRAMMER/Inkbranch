@@ -155,7 +155,7 @@ func TestHybridSEOShellMarkdownNegotiationAndFeeds(t *testing.T) {
 	srv, _ := newTestServer(t)
 	h := srv.Handler()
 
-	// Document HTML shell with SEO, JSON-LD, <noscript>, and preloaded window.__INKBRANCH_DATA__.
+	// Document HTML shell with SEO, JSON-LD, <noscript>, and JSON preload script block.
 	docHTML := doReq(h, http.MethodGet, "/posts/atomic-writes", nil)
 	if docHTML.Code != http.StatusOK {
 		t.Fatalf("GET /posts/atomic-writes = %d", docHTML.Code)
@@ -169,7 +169,7 @@ func TestHybridSEOShellMarkdownNegotiationAndFeeds(t *testing.T) {
 		`"BlogPosting"`,
 		`"BreadcrumbList"`,
 		`<article class="inkbranch-noscript-article">`,
-		`window.__INKBRANCH_DATA__`,
+		`<script id="inkbranch-preload" type="application/json">`,
 		`<link rel="stylesheet" href="/api/chroma.css" />`,
 	} {
 		if !strings.Contains(body, want) {

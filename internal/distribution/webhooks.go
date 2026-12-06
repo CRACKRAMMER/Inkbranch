@@ -25,15 +25,34 @@ type WebhookDispatcher struct {
 	cfg                 *config.Config
 	state               state.Store
 	client              *http.Client
+	safeClient          *http.Client
+	testClient          *http.Client
 	AllowPrivateForTest bool
 }
 
 func NewWebhookDispatcher(cfg *config.Config, st state.Store) *WebhookDispatcher {
 	return &WebhookDispatcher{
-		cfg:    cfg,
-		state:  st,
-		client: &http.Client{Timeout: 8 * time.Second},
+		cfg:        cfg,
+		state:      st,
+		safeClient: community.NewSafeHTTPClient(8*time.Second, false),
+		testClient: community.NewSafeHTTPClient(8*time.Second, true),
 	}
+}
+
+func (d *WebhookDispatcher) deliveryClient() *http.Client {
+	if d.client != nil {
+		return d.client
+	}
+	if d.AllowPrivateForTest {
+		if d.testClient != nil {
+			return d.testClient
+		}
+		return community.NewSafeHTTPClient(8*time.Second, true)
+	}
+	if d.safeClient != nil {
+		return d.safeClient
+	}
+	return community.NewSafeHTTPClient(8*time.Second, false)
 }
 
 func ComputeSignature(secret string, payload []byte) string {
@@ -113,11 +132,7 @@ func (d *WebhookDispatcher) DeliverWebhook(ctx context.Context, hook state.Webho
 		req.Header.Set("X-Inkbranch-Signature-256", ComputeSignature(secretPlain, payloadBytes))
 	}
 
-	client := d.client
-	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := d.deliveryClient().Do(req)
 	if err != nil {
 		rec.ErrorMessage = err.Error()
 		_ = d.state.RecordWebhookDelivery(ctx, rec)
@@ -131,7 +146,9 @@ func (d *WebhookDispatcher) DeliverWebhook(ctx context.Context, hook state.Webho
 	rec.ResponseBody = strings.TrimSpace(string(rawResp))
 	now := time.Now().UTC()
 	rec.DeliveredAt = &now
-	if code < 200 || code >= 300 {
+	if code >= 300 && code < 400 {
+		rec.ErrorMessage = fmt.Sprintf("webhook redirect blocked (HTTP %d)", code)
+	} else if code < 200 || code >= 300 {
 		rec.ErrorMessage = fmt.Sprintf("webhook returned HTTP %d", code)
 	}
 	_ = d.state.RecordWebhookDelivery(ctx, rec)

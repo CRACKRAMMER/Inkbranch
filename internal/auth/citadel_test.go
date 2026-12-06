@@ -298,11 +298,16 @@ func TestCitadelOnlyBlocksLocalAuthButAllowsLocalPAT(t *testing.T) {
 	}
 	user := outcome.User
 
-	// Confirm the session works in hybrid mode first.
+	// Confirm the __Host-ibr_session works in hybrid mode on HTTPS, and legacy cookie is rejected.
 	sessionReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/posts", nil)
-	sessionReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: outcome.CookieToken})
+	sessionReq.AddCookie(&http.Cookie{Name: HostSessionCookieName, Value: outcome.CookieToken})
 	if _, err := hybridSvc.AuthenticateRequest(sessionReq); err != nil {
-		t.Fatalf("expected ibr_session to succeed in hybrid mode, got %v", err)
+		t.Fatalf("expected __Host-ibr_session to succeed in hybrid mode, got %v", err)
+	}
+	legacySessionReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/posts", nil)
+	legacySessionReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: outcome.CookieToken})
+	if _, err := hybridSvc.AuthenticateRequest(legacySessionReq); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected legacy ibr_session to be rejected on HTTPS, got %v", err)
 	}
 
 	svc := NewService(newTestCitadelConfig(config.AuthModeCitadelOnly), store)

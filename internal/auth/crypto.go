@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -15,6 +16,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -26,20 +28,66 @@ const (
 	argonThreads   uint8  = 4
 	argonKeyLen    uint32 = 32
 	argonSaltLen          = 16
+
+	// MaxPasswordBytes bounds password inputs to prevent CPU DoS in Argon2id.
+	MaxPasswordBytes = 128
+
+	maxArgonMemoryKiB uint32 = 256 * 1024
+	maxArgonTime      uint32 = 10
+	maxArgonThreads   uint8  = 8
+	maxArgonKeyLen           = 64
+	maxArgonSaltLen          = 64
 )
+
+var (
+	// argonSem serializes heavy 64 MiB Argon2id derivations to prevent memory exhaustion on small VMs.
+	argonSem = make(chan struct{}, 1)
+
+	dummyHashOnce sync.Once
+	dummyHashVal  string
+)
+
+func acquireArgonSlot(ctx context.Context) error {
+	if ctx == nil {
+		argonSem <- struct{}{}
+		return nil
+	}
+	select {
+	case argonSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseArgonSlot() {
+	<-argonSem
+}
 
 const passwordAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%^&*-_=+"
 
 // HashPassword hashes plain using Argon2id and encodes a standard PHC string.
 func HashPassword(plain string) (string, error) {
+	return HashPasswordCtx(context.Background(), plain)
+}
+
+// HashPasswordCtx hashes plain using Argon2id with bounded concurrency and password length checks.
+func HashPasswordCtx(ctx context.Context, plain string) (string, error) {
 	if len(plain) < 8 {
 		return "", fmt.Errorf("password must be at least 8 characters")
+	}
+	if len(plain) > MaxPasswordBytes {
+		return "", fmt.Errorf("password must be at most %d bytes", MaxPasswordBytes)
 	}
 	salt := make([]byte, argonSaltLen)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
+	if err := acquireArgonSlot(ctx); err != nil {
+		return "", err
+	}
 	hash := argon2.IDKey([]byte(plain), salt, argonTime, argonMemoryKiB, argonThreads, argonKeyLen)
+	releaseArgonSlot()
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
 	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
@@ -48,6 +96,14 @@ func HashPassword(plain string) (string, error) {
 
 // VerifyPassword verifies a plaintext password against a stored Argon2id PHC string in constant time.
 func VerifyPassword(plain, encoded string) (bool, error) {
+	return VerifyPasswordCtx(context.Background(), plain, encoded)
+}
+
+// VerifyPasswordCtx verifies a plaintext password with bounded Argon2id parameters and concurrency control.
+func VerifyPasswordCtx(ctx context.Context, plain, encoded string) (bool, error) {
+	if len(plain) > MaxPasswordBytes {
+		return false, nil
+	}
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false, errors.New("invalid argon2id hash format")
@@ -74,23 +130,49 @@ func VerifyPassword(plain, encoded string) (bool, error) {
 		case "t":
 			iter = uint32(v)
 		case "p":
+			if v > uint64(maxArgonThreads) {
+				return false, errors.New("argon2id threads out of bounds")
+			}
 			threads = uint8(v)
 		}
 	}
-	if mem == 0 || iter == 0 || threads == 0 {
-		return false, errors.New("incomplete argon2id params")
+	if mem == 0 || iter == 0 || threads == 0 || mem > maxArgonMemoryKiB || iter > maxArgonTime || threads > maxArgonThreads {
+		return false, errors.New("argon2id params out of bounds")
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
 	if err != nil {
 		return false, err
 	}
+	if len(salt) < 8 || len(salt) > maxArgonSaltLen {
+		return false, errors.New("argon2id salt length out of bounds")
+	}
 	expectedHash, err := base64.RawStdEncoding.DecodeString(parts[5])
 	if err != nil {
 		return false, err
 	}
+	if len(expectedHash) < 16 || len(expectedHash) > maxArgonKeyLen {
+		return false, errors.New("argon2id hash length out of bounds")
+	}
+	if err := acquireArgonSlot(ctx); err != nil {
+		return false, err
+	}
 	candidate := argon2.IDKey([]byte(plain), salt, iter, mem, threads, uint32(len(expectedHash)))
+	releaseArgonSlot()
 	ok := subtle.ConstantTimeCompare(candidate, expectedHash) == 1
 	return ok, nil
+}
+
+// DummyVerifyPasswordCtx executes an equivalent Argon2id verification on missing-user login
+// paths to prevent timing-based account enumeration.
+func DummyVerifyPasswordCtx(ctx context.Context) {
+	dummyHashOnce.Do(func() {
+		if h, err := HashPassword("dummy-timing-equalizer-password"); err == nil {
+			dummyHashVal = h
+		}
+	})
+	if dummyHashVal != "" {
+		_, _ = VerifyPasswordCtx(ctx, "invalid-password-probe", dummyHashVal)
+	}
 }
 
 // EncryptBytes encrypts plain using AES-256-GCM with a random 12-byte nonce prepended.

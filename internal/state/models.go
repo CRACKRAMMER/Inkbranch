@@ -240,20 +240,6 @@ type FriendLinkRecord struct {
 	CreatedAt     time.Time  `json:"createdAt"`
 }
 
-type FriendFeedRecord struct {
-	ID           uuid.UUID `json:"id"`
-	FriendID     uuid.UUID `json:"friendId"`
-	FriendName   string    `json:"friendName"`
-	FriendURL    string    `json:"friendUrl"`
-	FriendAvatar string    `json:"friendAvatar,omitempty"`
-	ItemGUID     string    `json:"itemGuid"`
-	Title        string    `json:"title"`
-	Link         string    `json:"link"`
-	Summary      string    `json:"summary,omitempty"`
-	PublishedAt  time.Time `json:"publishedAt"`
-	FetchedAt    time.Time `json:"fetchedAt"`
-}
-
 type RedirectRecord struct {
 	ID         uuid.UUID `json:"id"`
 	SourcePath string    `json:"sourcePath"`
@@ -411,11 +397,8 @@ type Store interface {
 	GetFriendLink(ctx context.Context, id uuid.UUID) (*FriendLinkRecord, error)
 	GetFriendLinkByURL(ctx context.Context, linkURL string) (*FriendLinkRecord, error)
 	UpdateFriendLink(ctx context.Context, rec FriendLinkRecord) error
-	UpdateFriendFeedCheck(ctx context.Context, id uuid.UUID, status, etag, lastModified string, checkedAt time.Time) error
 	ListFriendLinks(ctx context.Context, status string) ([]FriendLinkRecord, error)
 	DeleteFriendLink(ctx context.Context, id uuid.UUID) error
-	UpsertFriendFeedItems(ctx context.Context, items []FriendFeedRecord) error
-	ListFriendFeedItems(ctx context.Context, limit int) ([]FriendFeedRecord, error)
 
 	// Site Settings & Redirects
 	GetAllSettings(ctx context.Context) (map[string]json.RawMessage, error)

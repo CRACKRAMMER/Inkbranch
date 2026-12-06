@@ -40,6 +40,7 @@ services:
       DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-4}
       SESSION_SECRET: ${SESSION_SECRET:-replace-with-32-byte-random-secret}
       TRUST_PROXY: ${TRUST_PROXY:-true}
+      TRUSTED_IP_HEADER: ${TRUSTED_IP_HEADER:-CF-Connecting-IP}
       AUTH_MODE: ${AUTH_MODE:-${CITADEL_AUTH_MODE:-local}}
       CITADEL_APP_ID: ${CITADEL_APP_ID:-inkbranch}
       CITADEL_INTERNAL_URL: ${CITADEL_INTERNAL_URL:-http://host.docker.internal:8082}
