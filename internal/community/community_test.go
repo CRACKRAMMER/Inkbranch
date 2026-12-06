@@ -1,9 +1,6 @@
 package community
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -41,48 +38,23 @@ func TestCommentSanitizationAndTree(t *testing.T) {
 	}
 }
 
-func TestFriendFeedPollingRSSAndAtom(t *testing.T) {
-	rssServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("If-None-Match") == `"etag-v1"` {
-			w.WriteHeader(http.StatusNotModified)
-			return
+func TestValidatePublicURL(t *testing.T) {
+	for _, blocked := range []string{
+		"http://127.0.0.1:8080/hook",
+		"http://localhost:3000/hook",
+		"http://169.254.169.254/latest/meta-data",
+		"http://10.0.0.1/internal",
+		"ftp://example.com/file",
+		"javascript:alert(1)",
+	} {
+		if _, err := ValidatePublicURL(blocked, false); err == nil {
+			t.Fatalf("expected %q to be rejected", blocked)
 		}
-		w.Header().Set("ETag", `"etag-v1"`)
-		w.Header().Set("Content-Type", "application/rss+xml")
-		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0"><channel><title>Friend</title>
-<item><title>Go 1.26 Notes</title><link>https://friend.example/go</link><guid>g1</guid><description>&lt;p&gt;Fast&lt;/p&gt;</description><pubDate>Sat, 14 Nov 2026 10:00:00 GMT</pubDate></item>
-</channel></rss>`))
-	}))
-	defer rssServer.Close()
-
-	st := state.NewMemoryStore()
-	fl := state.FriendLinkRecord{
-		ID:      uuid.New(),
-		Name:    "Friend",
-		URL:     "https://friend.example",
-		FeedURL: rssServer.URL + "/feed.xml",
-		Status:  "active",
 	}
-	if err := st.CreateFriendLink(context.Background(), fl); err != nil {
-		t.Fatalf("CreateFriendLink: %v", err)
+	if u, err := ValidatePublicURL("http://127.0.0.1:8080/hook", true); err != nil || u.Host != "127.0.0.1:8080" {
+		t.Fatalf("expected allowPrivate=true to permit loopback, got u=%v err=%v", u, err)
 	}
-
-	poller := NewFeedPoller()
-	poller.AllowPrivateForTest = true
-	checked, added := poller.PollAll(context.Background(), st)
-	if checked != 1 || added != 1 {
-		t.Fatalf("expected checked=1 added=1, got checked=%d added=%d", checked, added)
-	}
-
-	// Second poll sends ETag and expects 304 Not Modified (0 new items)
-	checked2, added2 := poller.PollAll(context.Background(), st)
-	if checked2 != 1 || added2 != 0 {
-		t.Fatalf("expected conditional 304 checked=1 added=0, got checked=%d added=%d", checked2, added2)
-	}
-
-	feedItems, err := st.ListFriendFeedItems(context.Background(), 10)
-	if err != nil || len(feedItems) != 1 || feedItems[0].Title != "Go 1.26 Notes" {
-		t.Fatalf("unexpected feed items: %+v err=%v", feedItems, err)
+	if u, err := ValidatePublicURL("https://example.com/blog", false); err != nil || u.Host != "example.com" {
+		t.Fatalf("expected valid public URL, got u=%v err=%v", u, err)
 	}
 }

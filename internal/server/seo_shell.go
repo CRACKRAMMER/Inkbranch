@@ -50,7 +50,7 @@ func (s *Server) registerPageRoutes() {
 	s.router.Get("/tags", s.handleHubShell("tags", "Tags", "Browse content by topic tag"))
 	s.router.Get("/archive", s.handleHubShell("archive", "Archive", "Complete timeline of published posts and notes"))
 	s.router.Get("/graph", s.handleHubShell("graph", "Knowledge Graph", "Interactive map of linked essays, notes, and projects"))
-	s.router.Get("/friends", s.handleHubShell("friends", "Friends & Blogroll", "Independent blogs and syndicated updates"))
+	s.router.Get("/friends", s.handleHubShell("friends", "Friends & Blogroll", "Independent blogs and engineering neighbors"))
 	s.router.Get("/search", s.handleHubShell("search", "Search", "Full-text search across articles, notes, and projects"))
 
 	s.router.Get("/series/{series}", s.handleParamHubShell("series"))

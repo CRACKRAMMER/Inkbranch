@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	stdhtml "html"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/CRACKRAMMER/Inkbranch/internal/content"
 	"github.com/CRACKRAMMER/Inkbranch/internal/media"
@@ -20,12 +18,6 @@ import (
 func (s *Server) registerFeedRoutes() {
 	s.router.Get("/api/chroma.css", s.handleChromaCSS)
 	s.router.Get("/api/og", s.handleOGImage)
-	s.router.Get("/feed.xml", s.handleRSSRoot)
-	s.router.Get("/rss.xml", s.handleRSSRoot)
-	s.router.Get("/tags/{tag}/feed.xml", s.handleRSSTag)
-	s.router.Get("/categories/{category}/feed.xml", s.handleRSSCategory)
-	s.router.Get("/atom.xml", s.handleAtomFeed)
-	s.router.Get("/feed.json", s.handleJSONFeed)
 	s.router.Get("/llms.txt", s.handleLLMsTxt)
 	s.router.Get("/llms-full.txt", s.handleLLMsFullTxt)
 	s.router.Get("/sitemap.xml", s.handleSitemapXML)
@@ -104,346 +96,6 @@ func (s *Server) handleOGImage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(pngBytes)
 }
 
-func (s *Server) handleRSSRoot(w http.ResponseWriter, r *http.Request) {
-	docs := s.filterFeedDocs("", "")
-	s.writeRSSFeed(r.Context(), w, s.effectiveSiteName(r.Context()), s.effectiveSiteDesc(r.Context()), s.cfg.SiteURL+"/feed.xml", docs)
-}
-
-func (s *Server) handleRSSTag(w http.ResponseWriter, r *http.Request) {
-	rawTag := pathParamUnescaped(r, "tag")
-	docs := s.filterFeedDocs(rawTag, "")
-	escTag := url.PathEscape(rawTag)
-	name := s.effectiveSiteName(r.Context())
-	s.writeRSSFeed(
-		r.Context(),
-		w,
-		fmt.Sprintf("%s · Tag: %s", name, rawTag),
-		fmt.Sprintf("Articles tagged %q on %s", rawTag, name),
-		s.cfg.SiteURL+"/tags/"+escTag+"/feed.xml",
-		docs,
-	)
-}
-
-func (s *Server) handleRSSCategory(w http.ResponseWriter, r *http.Request) {
-	rawCat := pathParamUnescaped(r, "category")
-	docs := s.filterFeedDocs("", rawCat)
-	escCat := url.PathEscape(rawCat)
-	name := s.effectiveSiteName(r.Context())
-	s.writeRSSFeed(
-		r.Context(),
-		w,
-		fmt.Sprintf("%s · Category: %s", name, rawCat),
-		fmt.Sprintf("Articles in category %q on %s", rawCat, name),
-		s.cfg.SiteURL+"/categories/"+escCat+"/feed.xml",
-		docs,
-	)
-}
-
-func (s *Server) filterFeedDocs(tagFilter, catFilter string) []*content.Document {
-	all := s.store.ListPublished("")
-	var out []*content.Document
-	for _, doc := range all {
-		if doc.SEO.NoIndex {
-			continue
-		}
-		if tagFilter != "" && !docHasTag(doc.Tags, tagFilter) {
-			continue
-		}
-		if catFilter != "" && !strings.EqualFold(doc.Category, catFilter) &&
-			content.Slugify(doc.Category, "cat") != content.Slugify(catFilter, "cat") {
-			continue
-		}
-		out = append(out, doc)
-		if len(out) >= 50 {
-			break
-		}
-	}
-	return out
-}
-
-type rssEnvelope struct {
-	XMLName    xml.Name   `xml:"rss"`
-	Version    string     `xml:"version,attr"`
-	AtomNS     string     `xml:"xmlns:atom,attr"`
-	ContentNS  string     `xml:"xmlns:content,attr"`
-	Channel    rssChannel `xml:"channel"`
-}
-
-type rssAtomLink struct {
-	Href string `xml:"href,attr"`
-	Rel  string `xml:"rel,attr"`
-	Type string `xml:"type,attr"`
-}
-
-type rssGUID struct {
-	IsPermaLink bool   `xml:"isPermaLink,attr"`
-	Value       string `xml:",chardata"`
-}
-
-type rawXMLInner struct {
-	Inner string `xml:",innerxml"`
-}
-
-type rssItem struct {
-	Title          string       `xml:"title"`
-	Link           string       `xml:"link"`
-	GUID           rssGUID      `xml:"guid"`
-	PubDate        string       `xml:"pubDate"`
-	Description    string       `xml:"description"`
-	Categories     []string     `xml:"category,omitempty"`
-	ContentEncoded *rawXMLInner `xml:"content:encoded,omitempty"`
-}
-
-type rssChannel struct {
-	Title         string      `xml:"title"`
-	Link          string      `xml:"link"`
-	Description   string      `xml:"description"`
-	Language      string      `xml:"language"`
-	LastBuildDate string      `xml:"lastBuildDate"`
-	AtomLink      rssAtomLink `xml:"atom:link"`
-	Items         []rssItem   `xml:"item"`
-}
-
-func (s *Server) writeRSSFeed(ctx context.Context, w http.ResponseWriter, title, desc, selfURL string, docs []*content.Document) {
-	items := make([]rssItem, 0, len(docs))
-	latest := time.Now().UTC()
-	if len(docs) > 0 {
-		latest = docEffectiveTime(docs[0])
-	}
-	summaryOnly := s.isSummaryFeed(ctx)
-
-	for _, doc := range docs {
-		absURL := s.absDocURL(doc)
-		htmlBody := doc.RenderedHTML
-		if summaryOnly {
-			htmlBody = summaryFeedHTML(doc, absURL)
-		}
-		items = append(items, rssItem{
-			Title:       doc.Title,
-			Link:        absURL,
-			GUID:        rssGUID{IsPermaLink: true, Value: absURL},
-			PubDate:     docEffectiveTime(doc).UTC().Format(time.RFC1123Z),
-			Description: doc.Description,
-			Categories:  doc.Tags,
-			ContentEncoded: &rawXMLInner{
-				Inner: wrapCDATA(htmlBody),
-			},
-		})
-	}
-
-	env := rssEnvelope{
-		Version:   "2.0",
-		AtomNS:    "http://www.w3.org/2005/Atom",
-		ContentNS: "http://purl.org/rss/1.0/modules/content/",
-		Channel: rssChannel{
-			Title:         title,
-			Link:          s.cfg.SiteURL + "/",
-			Description:   desc,
-			Language:      "zh-cn",
-			LastBuildDate: latest.UTC().Format(time.RFC1123Z),
-			AtomLink: rssAtomLink{
-				Href: selfURL,
-				Rel:  "self",
-				Type: "application/rss+xml",
-			},
-			Items: items,
-		},
-	}
-
-	var buf bytes.Buffer
-	buf.WriteString(xml.Header)
-	enc := xml.NewEncoder(&buf)
-	enc.Indent("", "  ")
-	if err := enc.Encode(env); err != nil {
-		http.Error(w, "failed to encode rss feed", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=300")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
-}
-
-type atomFeed struct {
-	XMLName  xml.Name    `xml:"feed"`
-	Xmlns    string      `xml:"xmlns,attr"`
-	Title    string      `xml:"title"`
-	Subtitle string      `xml:"subtitle,omitempty"`
-	ID       string      `xml:"id"`
-	Updated  string      `xml:"updated"`
-	Links    []atomLink  `xml:"link"`
-	Author   atomAuthor  `xml:"author"`
-	Entries  []atomEntry `xml:"entry"`
-}
-
-type atomLink struct {
-	Href string `xml:"href,attr"`
-	Rel  string `xml:"rel,attr,omitempty"`
-	Type string `xml:"type,attr,omitempty"`
-}
-
-type atomAuthor struct {
-	Name string `xml:"name"`
-}
-
-type atomCategory struct {
-	Term string `xml:"term,attr"`
-}
-
-type atomContent struct {
-	Type  string `xml:"type,attr"`
-	Inner string `xml:",innerxml"`
-}
-
-type atomEntry struct {
-	Title      string         `xml:"title"`
-	ID         string         `xml:"id"`
-	Link       atomLink       `xml:"link"`
-	Published  string         `xml:"published"`
-	Updated    string         `xml:"updated"`
-	Summary    string         `xml:"summary"`
-	Categories []atomCategory `xml:"category"`
-	Content    atomContent    `xml:"content"`
-}
-
-func (s *Server) handleAtomFeed(w http.ResponseWriter, r *http.Request) {
-	docs := s.filterFeedDocs("", "")
-	latest := time.Now().UTC()
-	if len(docs) > 0 {
-		latest = docEffectiveTime(docs[0])
-	}
-	summaryOnly := s.isSummaryFeed(r.Context())
-
-	entries := make([]atomEntry, 0, len(docs))
-	for _, doc := range docs {
-		absURL := s.absDocURL(doc)
-		htmlBody := doc.RenderedHTML
-		if summaryOnly {
-			htmlBody = summaryFeedHTML(doc, absURL)
-		}
-		cats := make([]atomCategory, 0, len(doc.Tags))
-		for _, t := range doc.Tags {
-			cats = append(cats, atomCategory{Term: t})
-		}
-		entries = append(entries, atomEntry{
-			Title:      doc.Title,
-			ID:         absURL,
-			Link:       atomLink{Href: absURL, Rel: "alternate", Type: "text/html"},
-			Published:  docEffectiveTime(doc).UTC().Format(time.RFC3339),
-			Updated:    doc.UpdatedAt.UTC().Format(time.RFC3339),
-			Summary:    doc.Description,
-			Categories: cats,
-			Content: atomContent{
-				Type:  "html",
-				Inner: wrapCDATA(htmlBody),
-			},
-		})
-	}
-
-	authorName := s.cfg.AdminName
-	siteName := s.effectiveSiteName(r.Context())
-	if authorName == "" {
-		authorName = siteName
-	}
-
-	feed := atomFeed{
-		Xmlns:    "http://www.w3.org/2005/Atom",
-		Title:    siteName,
-		Subtitle: s.effectiveSiteDesc(r.Context()),
-		ID:       s.cfg.SiteURL + "/",
-		Updated:  latest.UTC().Format(time.RFC3339),
-		Links: []atomLink{
-			{Href: s.cfg.SiteURL + "/atom.xml", Rel: "self", Type: "application/atom+xml"},
-			{Href: s.cfg.SiteURL + "/", Rel: "alternate", Type: "text/html"},
-		},
-		Author:  atomAuthor{Name: authorName},
-		Entries: entries,
-	}
-
-	var buf bytes.Buffer
-	buf.WriteString(xml.Header)
-	enc := xml.NewEncoder(&buf)
-	enc.Indent("", "  ")
-	if err := enc.Encode(feed); err != nil {
-		http.Error(w, "failed to encode atom feed", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=300")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
-}
-
-type jsonFeedDoc struct {
-	Version     string         `json:"version"`
-	Title       string         `json:"title"`
-	Description string         `json:"description,omitempty"`
-	HomePageURL string         `json:"home_page_url"`
-	FeedURL     string         `json:"feed_url"`
-	Language    string         `json:"language,omitempty"`
-	Items       []jsonFeedItem `json:"items"`
-}
-
-type jsonFeedItem struct {
-	ID            string   `json:"id"`
-	URL           string   `json:"url"`
-	Title         string   `json:"title"`
-	Summary       string   `json:"summary,omitempty"`
-	ContentHTML   string   `json:"content_html"`
-	ContentText   string   `json:"content_text,omitempty"`
-	DatePublished string   `json:"date_published"`
-	DateModified  string   `json:"date_modified"`
-	Tags          []string `json:"tags,omitempty"`
-	Language      string   `json:"language,omitempty"`
-}
-
-func (s *Server) handleJSONFeed(w http.ResponseWriter, r *http.Request) {
-	docs := s.filterFeedDocs("", "")
-	summaryOnly := s.isSummaryFeed(r.Context())
-	items := make([]jsonFeedItem, 0, len(docs))
-	for _, doc := range docs {
-		absURL := s.absDocURL(doc)
-		htmlBody := doc.RenderedHTML
-		textBody := doc.PlainText
-		if summaryOnly {
-			htmlBody = summaryFeedHTML(doc, absURL)
-			textBody = doc.Description
-		}
-		items = append(items, jsonFeedItem{
-			ID:            absURL,
-			URL:           absURL,
-			Title:         doc.Title,
-			Summary:       doc.Description,
-			ContentHTML:   htmlBody,
-			ContentText:   textBody,
-			DatePublished: docEffectiveTime(doc).UTC().Format(time.RFC3339),
-			DateModified:  doc.UpdatedAt.UTC().Format(time.RFC3339),
-			Tags:          doc.Tags,
-			Language:      doc.Lang,
-		})
-	}
-
-	payload := jsonFeedDoc{
-		Version:     "https://jsonfeed.org/version/1.1",
-		Title:       s.effectiveSiteName(r.Context()),
-		Description: s.effectiveSiteDesc(r.Context()),
-		HomePageURL: s.cfg.SiteURL + "/",
-		FeedURL:     s.cfg.SiteURL + "/feed.json",
-		Language:    "zh-CN",
-		Items:       items,
-	}
-
-	w.Header().Set("Content-Type", "application/feed+json; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=300")
-	w.WriteHeader(http.StatusOK)
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(payload)
-}
-
 func (s *Server) handleLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", s.cfg.SiteName)
@@ -451,10 +103,7 @@ func (s *Server) handleLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "This site exposes machine-readable Markdown endpoints (`/{posts|notes|projects}/{slug}.md` and `Accept: text/markdown`).\n\n")
 	fmt.Fprintf(&b, "## Endpoints\n\n")
 	fmt.Fprintf(&b, "- [Full Markdown Corpus](%s/llms-full.txt): All published posts, notes, and projects concatenated in Markdown\n", s.cfg.SiteURL)
-	fmt.Fprintf(&b, "- [OpenAPI 3.1 Specification](%s/api/openapi.json): Typed REST API contract\n", s.cfg.SiteURL)
-	fmt.Fprintf(&b, "- [RSS 2.0 Feed](%s/feed.xml): Syndication feed\n", s.cfg.SiteURL)
-	fmt.Fprintf(&b, "- [Atom 1.0 Feed](%s/atom.xml): Atom feed\n", s.cfg.SiteURL)
-	fmt.Fprintf(&b, "- [JSON Feed 1.1](%s/feed.json): Structured JSON feed\n\n", s.cfg.SiteURL)
+	fmt.Fprintf(&b, "- [OpenAPI 3.1 Specification](%s/api/openapi.json): Typed REST API contract\n\n", s.cfg.SiteURL)
 
 	sections := []struct {
 		heading string
@@ -617,10 +266,6 @@ func (s *Server) absDocURL(doc *content.Document) string {
 	return s.cfg.SiteURL + doc.CanonicalURL()
 }
 
-func wrapCDATA(raw string) string {
-	return "<![CDATA[" + strings.ReplaceAll(raw, "]]>", "]]]]><![CDATA[>") + "]]>"
-}
-
 func pathParamUnescaped(r *http.Request, key string) string {
 	raw := chi.URLParam(r, key)
 	if raw == "" {
@@ -638,24 +283,6 @@ func limitRunes(s string, max int) string {
 		return string(r)
 	}
 	return strings.TrimSpace(string(r[:max-1])) + "…"
-}
-
-func summaryFeedHTML(doc *content.Document, absURL string) string {
-	desc := strings.TrimSpace(doc.Description)
-	if desc == "" {
-		desc = doc.Summary
-	}
-	if desc == "" {
-		desc = limitRunes(doc.PlainText, 240)
-	}
-	return fmt.Sprintf("<p>%s</p><p><a href=\"%s\">阅读全文 →</a></p>",
-		stdhtml.EscapeString(desc),
-		stdhtml.EscapeString(absURL),
-	)
-}
-
-func (s *Server) isSummaryFeed(ctx context.Context) bool {
-	return strings.EqualFold(s.siteSettingString(ctx, "feed_mode", "full"), "summary")
 }
 
 func (s *Server) effectiveSiteName(ctx context.Context) string {

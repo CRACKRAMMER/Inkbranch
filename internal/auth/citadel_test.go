@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -564,7 +565,9 @@ func TestPKCEAndReaderSessionSealUnsealAndRefresh(t *testing.T) {
 	// Ensure rotated cookie written back onto response can be read without hitting Citadel again.
 	followReq := httptest.NewRequest(http.MethodGet, "/api/v1/public/auth/me", nil)
 	for _, c := range wRefresh.Result().Cookies() {
-		followReq.AddCookie(c)
+		if c.Value != "" {
+			followReq.AddCookie(c)
+		}
 	}
 	followSess, err := svc.AuthenticateOrRefreshReader(httptest.NewRecorder(), followReq)
 	if err != nil || followSess.AccessToken != "cit_at_refreshed_new" {
@@ -572,5 +575,216 @@ func TestPKCEAndReaderSessionSealUnsealAndRefresh(t *testing.T) {
 	}
 	if refreshCalls.Load() != 1 {
 		t.Fatalf("expected still 1 refresh call, got %d", refreshCalls.Load())
+	}
+}
+
+func TestReaderRefreshSingleflightAndInvalidGrantCleanup(t *testing.T) {
+	var mu sync.Mutex
+	usedRefreshTokens := map[string]bool{}
+	var refreshCalls atomic.Int32
+
+	mockCitadel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/oauth/token" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		rt := body["refresh_token"]
+
+		if rt == "cit_rt_revoked_family" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"refresh token revoked"}`))
+			return
+		}
+
+		// Simulate Citadel a6d1aa1 single-use atomic rotation + reuse family revocation!
+		time.Sleep(25 * time.Millisecond)
+		mu.Lock()
+		reused := usedRefreshTokens[rt]
+		usedRefreshTokens[rt] = true
+		mu.Unlock()
+		if reused {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"refresh token reused"}`))
+			return
+		}
+		refreshCalls.Add(1)
+		_ = json.NewEncoder(w).Encode(citadel.OAuthTokenResponse{
+			AccessToken:  "cit_at_rotated_singleflight",
+			TokenType:    "Bearer",
+			ExpiresIn:    3600,
+			RefreshToken: "cit_rt_rotated_v2",
+			Scope:        "profile email",
+			User: citadel.UserInfo{
+				ID:         uuid.NewString(),
+				Email:      "reader@example.com",
+				Name:       "Concurrent Reader",
+				GlobalRole: "user",
+			},
+			AppGrant: &citadel.OAuthAppGrant{
+				AllowLogin:  true,
+				AllowAdmin:  false,
+				AppRole:     "viewer",
+				Permissions: []string{"content:read"},
+			},
+		})
+	}))
+	defer mockCitadel.Close()
+
+	cfg := newTestCitadelConfig(config.AuthModeCitadelOnly)
+	cfg.CitadelInternalURL = mockCitadel.URL
+	store := state.NewMemoryStore()
+	svc := NewService(cfg, store)
+	svc.SetCitadel(citadel.NewClient(citadel.Config{
+		AppID:          cfg.CitadelAppID,
+		InternalURL:    cfg.CitadelInternalURL,
+		PublicURL:      cfg.CitadelPublicURL,
+		InternalSecret: cfg.CitadelInternalSecret,
+		SiteURL:        cfg.SiteURL,
+	}, nil))
+
+	// 1. Seal near-expiry reader cookie on HTTPS -> must use __Host-ibr_reader.
+	wSeal := httptest.NewRecorder()
+	baseReq := httptest.NewRequest(http.MethodGet, "/api/v1/public/auth/me", nil)
+	if err := svc.SetReaderSessionCookie(wSeal, baseReq, ReaderSession{
+		UserID:       uuid.NewString(),
+		Email:        "reader@example.com",
+		Name:         "Concurrent Reader",
+		AccessToken:  "cit_at_old_concurrent",
+		RefreshToken: "cit_rt_single_use_v1",
+		ExpiresAt:    time.Now().UTC().Add(20 * time.Second),
+	}); err != nil {
+		t.Fatalf("SetReaderSessionCookie: %v", err)
+	}
+	var hostCookie *http.Cookie
+	for _, c := range wSeal.Result().Cookies() {
+		if c.Name == HostReaderSessionCookieName {
+			hostCookie = c
+		}
+	}
+	if hostCookie == nil || !hostCookie.Secure || !hostCookie.HttpOnly || hostCookie.Path != "/" || hostCookie.Domain != "" {
+		t.Fatalf("expected strict __Host-ibr_reader cookie on HTTPS, got %+v", hostCookie)
+	}
+
+	// 2. Duplicate __Host-ibr_reader cookies must be rejected.
+	dupReq := httptest.NewRequest(http.MethodGet, "/api/v1/public/auth/me", nil)
+	dupReq.AddCookie(hostCookie)
+	dupReq.AddCookie(&http.Cookie{Name: HostReaderSessionCookieName, Value: "forged"})
+	if _, err := svc.AuthenticateOrRefreshReader(httptest.NewRecorder(), dupReq); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for duplicate __Host-ibr_reader cookies, got %v", err)
+	}
+
+	// 3. Legacy ibr_reader cookie on HTTPS must be rejected (cookie-tossing protection).
+	legacyReq := httptest.NewRequest(http.MethodGet, "/api/v1/public/auth/me", nil)
+	legacyReq.AddCookie(&http.Cookie{Name: ReaderSessionCookieName, Value: hostCookie.Value})
+	if _, err := svc.AuthenticateOrRefreshReader(httptest.NewRecorder(), legacyReq); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for legacy ibr_reader cookie on HTTPS, got %v", err)
+	}
+
+	// 4. 12 concurrent requests carrying the same old refresh_token must coalesce into 1 Citadel RPC.
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/public/auth/me", nil)
+			req.AddCookie(hostCookie)
+			rec := httptest.NewRecorder()
+			sess, err := svc.AuthenticateOrRefreshReader(rec, req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if sess.AccessToken != "cit_at_rotated_singleflight" || sess.RefreshToken != "cit_rt_rotated_v2" {
+				errs <- errors.New("unexpected rotated tokens: " + sess.AccessToken + "/" + sess.RefreshToken)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent refresh worker failed: %v", err)
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 Citadel refresh RPC across %d concurrent requests, got %d", workers, refreshCalls.Load())
+	}
+
+	// 5. Late-arriving browser request still holding old refresh_token hits brief rotation cache (still 1 RPC).
+	lateReq := httptest.NewRequest(http.MethodGet, "/api/v1/public/auth/me", nil)
+	lateReq.AddCookie(hostCookie)
+	lateSess, err := svc.AuthenticateOrRefreshReader(httptest.NewRecorder(), lateReq)
+	if err != nil || lateSess.AccessToken != "cit_at_rotated_singleflight" {
+		t.Fatalf("expected late request to hit rotation cache, got sess=%+v err=%v", lateSess, err)
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("expected still 1 Citadel refresh RPC after rotation cache hit, got %d", refreshCalls.Load())
+	}
+
+	// 6. Revoked refresh token (HTTP 400 invalid_grant) clears cookies immediately even before ExpiresAt.
+	wRevokedSeal := httptest.NewRecorder()
+	if err := svc.SetReaderSessionCookie(wRevokedSeal, baseReq, ReaderSession{
+		UserID:       uuid.NewString(),
+		Email:        "revoked@example.com",
+		Name:         "Revoked Reader",
+		AccessToken:  "cit_at_revoked",
+		RefreshToken: "cit_rt_revoked_family",
+		ExpiresAt:    time.Now().UTC().Add(30 * time.Second), // not yet expired, but within 60s refresh window
+	}); err != nil {
+		t.Fatalf("SetReaderSessionCookie revoked: %v", err)
+	}
+	revokedReq := httptest.NewRequest(http.MethodGet, "/api/v1/public/auth/me", nil)
+	for _, c := range wRevokedSeal.Result().Cookies() {
+		if c.Value != "" {
+			revokedReq.AddCookie(c)
+		}
+	}
+	wRevokedOut := httptest.NewRecorder()
+	if _, err := svc.AuthenticateOrRefreshReader(wRevokedOut, revokedReq); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on HTTP 400 invalid_grant, got %v", err)
+	}
+	clearedHost, clearedLegacy := false, false
+	for _, c := range wRevokedOut.Result().Cookies() {
+		if c.Name == HostReaderSessionCookieName && c.MaxAge < 0 {
+			clearedHost = true
+		}
+		if c.Name == ReaderSessionCookieName && c.MaxAge < 0 {
+			clearedLegacy = true
+		}
+	}
+	if !clearedHost || !clearedLegacy {
+		t.Fatalf("expected both __Host-ibr_reader and legacy ibr_reader cleared on invalid_grant, got host=%v legacy=%v", clearedHost, clearedLegacy)
+	}
+
+	// 7. Non-HTTPS local dev falls back cleanly to ibr_reader (Secure=false).
+	httpCfg := newTestCitadelConfig(config.AuthModeCitadelOnly)
+	httpCfg.SiteURL = "http://localhost:3000"
+	httpSvc := NewService(httpCfg, store)
+	wHTTP := httptest.NewRecorder()
+	rHTTP := httptest.NewRequest(http.MethodGet, "http://localhost:3000/", nil)
+	if err := httpSvc.SetReaderSessionCookie(wHTTP, rHTTP, ReaderSession{
+		UserID:      uuid.NewString(),
+		Email:       "local@example.com",
+		Name:        "Local Dev",
+		AccessToken: "cit_at_local",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("HTTP SetReaderSessionCookie: %v", err)
+	}
+	var devCookie *http.Cookie
+	for _, c := range wHTTP.Result().Cookies() {
+		if c.Name == ReaderSessionCookieName {
+			devCookie = c
+		}
+	}
+	if devCookie == nil || devCookie.Secure {
+		t.Fatalf("expected non-secure ibr_reader cookie on HTTP localhost, got %+v", devCookie)
+	}
+	rHTTPCheck := httptest.NewRequest(http.MethodGet, "http://localhost:3000/", nil)
+	rHTTPCheck.AddCookie(devCookie)
+	if sess, err := httpSvc.AuthenticateReader(rHTTPCheck); err != nil || sess.AccessToken != "cit_at_local" {
+		t.Fatalf("HTTP AuthenticateReader failed: sess=%+v err=%v", sess, err)
 	}
 }

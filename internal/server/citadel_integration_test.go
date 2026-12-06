@@ -22,7 +22,6 @@ import (
 
 	"github.com/CRACKRAMMER/Inkbranch/internal/auth"
 	"github.com/CRACKRAMMER/Inkbranch/internal/citadel"
-	"github.com/CRACKRAMMER/Inkbranch/internal/community"
 	"github.com/CRACKRAMMER/Inkbranch/internal/config"
 	"github.com/CRACKRAMMER/Inkbranch/internal/content"
 	"github.com/CRACKRAMMER/Inkbranch/internal/distribution"
@@ -39,21 +38,23 @@ const (
 )
 
 type citadelIntegrationHarness struct {
-	t            *testing.T
-	srv          *server.Server
-	cfg          *config.Config
-	state        *state.MemoryStore
-	authSvc      *auth.Service
-	citClient    *citadel.Client
-	mockCitadel  *httptest.Server
-	uploadsDir   string
-	regMu          sync.Mutex
-	lastRegister   *citadel.RegisterPayload
-	revokedTokens  []map[string]string
-	brandingCalls  int
-	brandingName   string
-	editorUUID     string
-	readerUUID     string
+	t                 *testing.T
+	srv               *server.Server
+	cfg               *config.Config
+	state             *state.MemoryStore
+	authSvc           *auth.Service
+	citClient         *citadel.Client
+	mockCitadel       *httptest.Server
+	uploadsDir        string
+	regMu             sync.Mutex
+	lastRegister      *citadel.RegisterPayload
+	revokedTokens     []map[string]string
+	brandingCalls     int
+	brandingName      string
+	allowRegistration bool
+	liveRegPolicy     string
+	editorUUID        string
+	readerUUID        string
 }
 
 func newCitadelIntegrationHarness(t *testing.T, authMode string) *citadelIntegrationHarness {
@@ -108,11 +109,13 @@ Draft body.
 	}
 
 	h := &citadelIntegrationHarness{
-		t:            t,
-		uploadsDir:   uploadsDir,
-		brandingName: "OrbitalGate",
-		editorUUID:   uuid.NewString(),
-		readerUUID:   uuid.NewString(),
+		t:                 t,
+		uploadsDir:        uploadsDir,
+		brandingName:      "OrbitalGate",
+		allowRegistration: false,
+		liveRegPolicy:     "disabled",
+		editorUUID:        uuid.NewString(),
+		readerUUID:        uuid.NewString(),
 	}
 
 	h.mockCitadel = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,14 +124,18 @@ Draft body.
 			h.regMu.Lock()
 			h.brandingCalls++
 			bName := h.brandingName
+			allowReg := h.allowRegistration
 			h.regMu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"name":        bName,
-				"mark":        "",
-				"logo_url":    "",
-				"icon_url":    "https://admin.crackrammer.com/brand/icon.svg",
-				"favicon_url": "https://admin.crackrammer.com/favicon.svg",
-				"subtitle":    "Unified Single Sign-On Gate",
+				"name":                 bName,
+				"mark":                 "",
+				"logo_url":             "",
+				"icon_url":             "https://admin.crackrammer.com/brand/icon.svg",
+				"favicon_url":          "https://admin.crackrammer.com/favicon.svg",
+				"subtitle":             "Unified Single Sign-On Gate",
+				"allow_registration":   allowReg,
+				"default_background":   "orbital",
+				"background_image_url": "",
 			})
 			return
 		case "/oauth/revoke":
@@ -156,12 +163,14 @@ Draft body.
 			}
 			h.regMu.Lock()
 			h.lastRegister = &p
+			liveReg := h.liveRegPolicy
 			h.regMu.Unlock()
 			_ = json.NewEncoder(w).Encode(citadel.RegisterResponse{
-				AppID:         "inkbranch",
-				OAuthClientID: "cit_app_inkbranch",
-				LoginPolicy:   "open",
-				RegisteredAt:  time.Now().UTC().Format(time.RFC3339),
+				AppID:              "inkbranch",
+				OAuthClientID:      "cit_app_inkbranch",
+				LoginPolicy:        "open",
+				RegistrationPolicy: liveReg,
+				RegisteredAt:       time.Now().UTC().Format(time.RFC3339),
 			})
 		case "/internal/v1/auth/introspect":
 			var req struct {
@@ -277,8 +286,8 @@ Draft body.
 		UploadsDir:              uploadsDir,
 		BackupsDir:              backupsDir,
 		StorageDriver:           "local",
-		AdminEmail:              "crackrammer@gmail.com",
-		AdminName:               "CRACKRAMMER",
+		AdminEmail:              "admin@example.com",
+		AdminName:               "Admin",
 		AdminPasswordFile:       passFile,
 		SMTPFrom:                "Inkbranch <noreply@blog.crackrammer.com>",
 		AuthMode:                authMode,
@@ -311,8 +320,6 @@ Draft body.
 	}
 	webhooks := distribution.NewWebhookDispatcher(cfg, st)
 	webhooks.AllowPrivateForTest = true
-	poller := community.NewFeedPoller()
-	poller.AllowPrivateForTest = true
 
 	authSvc := auth.NewService(cfg, st)
 	citClient := citadel.NewClient(citadel.Config{
@@ -332,7 +339,6 @@ Draft body.
 		Storage:  media.NewLocalStorage(uploadsDir),
 		Mailer:   &distribution.MemoryMailer{},
 		Webhooks: webhooks,
-		Poller:   poller,
 		Store:    contentStore,
 		MD:       mdRenderer,
 		OG:       ogRenderer,
@@ -431,6 +437,15 @@ func TestCitadelStartupRegistrationManifest(t *testing.T) {
 	if reg.PreservePolicy == nil || !*reg.PreservePolicy {
 		t.Fatalf("expected preserve_policy=true, got %+v", reg.PreservePolicy)
 	}
+	if reg.PublicVisible == nil || !*reg.PublicVisible || reg.PublicSortOrder == nil || *reg.PublicSortOrder != 10 {
+		t.Fatalf("expected Waypost public_visible=true & public_sort_order=10, got visible=%v order=%v", reg.PublicVisible, reg.PublicSortOrder)
+	}
+	if reg.PublicMeta == nil || reg.PublicMeta.Accent != "blue" || reg.PublicMeta.Title.ZH != "Inkbranch" || reg.PublicMeta.Tag.EN != "Tech Blog" {
+		t.Fatalf("unexpected Waypost public_meta: %+v", reg.PublicMeta)
+	}
+	if strings.Contains(strings.ToLower(reg.Description), "crackrammer") {
+		t.Fatalf("expected depersonalized RegisterPayload.Description, got %q", reg.Description)
+	}
 	if len(reg.OAuthRedirectURIs) != 1 || reg.OAuthRedirectURIs[0] != "https://blog.crackrammer.com/api/v1/public/auth/callback" {
 		t.Fatalf("unexpected oauth_redirect_uris: %v", reg.OAuthRedirectURIs)
 	}
@@ -493,7 +508,7 @@ func TestCitadelStudioSubpathForwardAuthRBACAndPAT(t *testing.T) {
 		}
 	}
 	recLogin := h.doRequest(http.MethodPost, "/api/v1/auth/login", map[string]string{
-		"email":    "crackrammer@gmail.com",
+		"email":    "admin@example.com",
 		"password": "any",
 	}, nil, nil)
 	if recLogin.Code != http.StatusForbidden {
@@ -633,15 +648,15 @@ func TestCitadelPublicReaderPKCEAndAuthenticatedComments(t *testing.T) {
 		t.Fatalf("expected %s cookie to be set", auth.PKCECookieName)
 	}
 
-	// 2. Handle OAuth2 callback & seal ibr_reader cookie.
+	// 2. Handle OAuth2 callback & seal __Host-ibr_reader cookie on HTTPS.
 	cbURL := "/api/v1/public/auth/callback?code=auth_code_1&state=" + url.QueryEscape(q.Get("state"))
 	recCB := h.doRequest(http.MethodGet, cbURL, nil, []*http.Cookie{pkceCookie}, nil)
 	if recCB.Code != http.StatusFound || recCB.Header().Get("Location") != "/posts/published-sentinel" {
 		t.Fatalf("GET callback expected 302 -> /posts/published-sentinel, got %d %q body=%s", recCB.Code, recCB.Header().Get("Location"), recCB.Body.String())
 	}
-	readerCookie := findCookieNamed(recCB, auth.ReaderSessionCookieName)
-	if readerCookie == nil {
-		t.Fatalf("expected %s cookie to be set", auth.ReaderSessionCookieName)
+	readerCookie := findCookieNamed(recCB, auth.HostReaderSessionCookieName)
+	if readerCookie == nil || !readerCookie.Secure || readerCookie.Path != "/" || readerCookie.Domain != "" {
+		t.Fatalf("expected %s secure host-only cookie to be set, got %+v", auth.HostReaderSessionCookieName, readerCookie)
 	}
 
 	// 3. Check /api/v1/public/auth/me with sealed reader cookie.
@@ -701,13 +716,14 @@ func TestCitadelPublicReaderPKCEAndAuthenticatedComments(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	bannedCookie := findCookieNamed(wBanned, auth.ReaderSessionCookieName)
+	bannedCookie := findCookieNamed(wBanned, auth.HostReaderSessionCookieName)
 	if rec := h.doRequest(http.MethodPost, "/api/v1/comments", commentPayload, []*http.Cookie{bannedCookie}, blogOrigin); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("banned reader POST /api/v1/comments expected 401, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Public reader logout revokes OAuth token via RFC 7009 /oauth/revoke, clears cookie,
-	// omits Clear-Site-Data in Citadel mode, and returns citadelLogoutUrl.
+	// 5. Public reader logout revokes OAuth token via RFC 7009 /oauth/revoke, clears both
+	// __Host-ibr_reader & legacy ibr_reader cookies, omits Clear-Site-Data, and stays in-place
+	// (no citadelLogoutUrl redirect to Citadel's global logout confirmation page).
 	recLogout := h.doRequest(http.MethodPost, "/api/v1/public/auth/logout", nil, []*http.Cookie{readerCookie}, blogOrigin)
 	if recLogout.Code != http.StatusOK {
 		t.Fatalf("POST /api/v1/public/auth/logout expected 200, got %d", recLogout.Code)
@@ -715,8 +731,20 @@ func TestCitadelPublicReaderPKCEAndAuthenticatedComments(t *testing.T) {
 	if recLogout.Header().Get("Clear-Site-Data") != "" {
 		t.Fatalf("expected no Clear-Site-Data header in Citadel mode, got %q", recLogout.Header().Get("Clear-Site-Data"))
 	}
-	if !strings.Contains(recLogout.Body.String(), "citadelLogoutUrl") {
-		t.Fatalf("expected citadelLogoutUrl in logout response, got %s", recLogout.Body.String())
+	if strings.Contains(recLogout.Body.String(), "citadelLogoutUrl") {
+		t.Fatalf("expected 1-click public blog logout without citadelLogoutUrl, got %s", recLogout.Body.String())
+	}
+	clearedHost, clearedLegacy := false, false
+	for _, c := range recLogout.Result().Cookies() {
+		if c.Name == auth.HostReaderSessionCookieName && c.MaxAge < 0 {
+			clearedHost = true
+		}
+		if c.Name == auth.ReaderSessionCookieName && c.MaxAge < 0 {
+			clearedLegacy = true
+		}
+	}
+	if !clearedHost || !clearedLegacy {
+		t.Fatalf("expected both __Host-ibr_reader and legacy ibr_reader expired on logout, got host=%v legacy=%v", clearedHost, clearedLegacy)
 	}
 	h.regMu.Lock()
 	revoked := append([]map[string]string(nil), h.revokedTokens...)
@@ -815,6 +843,40 @@ func TestCitadelDynamicBrandingRegistrationHintsAndLogoutHardening(t *testing.T)
 	}
 	if !strings.Contains(recAdminLogout.Body.String(), "/oauth/logout?rd=") {
 		t.Fatalf("expected citadelLogoutUrl in Studio logout response, got %s", recAdminLogout.Body.String())
+	}
+
+	// 7. Dynamic allow_registration + live registration_policy gating on /api/v1/public/auth/me.
+	h.regMu.Lock()
+	h.liveRegPolicy = "open"
+	h.allowRegistration = false
+	h.regMu.Unlock()
+	if _, err := h.citClient.RegisterApp(context.Background()); err != nil {
+		t.Fatalf("RegisterApp (open policy) failed: %v", err)
+	}
+	h.citClient.ClearBrandingCache()
+	recClosedGlobal := h.doRequest(http.MethodGet, "/api/v1/public/auth/me", nil, nil, nil)
+	var meClosedGlobal struct {
+		AllowRegistration   bool `json:"allowRegistration"`
+		RegistrationEnabled bool `json:"registrationEnabled"`
+	}
+	_ = json.Unmarshal(recClosedGlobal.Body.Bytes(), &meClosedGlobal)
+	if meClosedGlobal.AllowRegistration || meClosedGlobal.RegistrationEnabled {
+		t.Fatalf("expected global allow_registration=false to suppress registrationEnabled even when app policy=open, got %+v", meClosedGlobal)
+	}
+
+	h.regMu.Lock()
+	h.allowRegistration = true
+	h.regMu.Unlock()
+	h.citClient.ClearBrandingCache()
+	recOpenGlobal := h.doRequest(http.MethodGet, "/api/v1/public/auth/me", nil, nil, nil)
+	var meOpenGlobal struct {
+		AllowRegistration   bool             `json:"allowRegistration"`
+		RegistrationEnabled bool             `json:"registrationEnabled"`
+		AuthBrand           citadel.Branding `json:"authBrand"`
+	}
+	_ = json.Unmarshal(recOpenGlobal.Body.Bytes(), &meOpenGlobal)
+	if !meOpenGlobal.AllowRegistration || !meOpenGlobal.RegistrationEnabled || meOpenGlobal.AuthBrand.DefaultBackground != "orbital" {
+		t.Fatalf("expected live open policy + allow_registration=true to enable registration, got %+v", meOpenGlobal)
 	}
 }
 

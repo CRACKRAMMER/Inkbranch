@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/CRACKRAMMER/Inkbranch/internal/auth"
-	"github.com/CRACKRAMMER/Inkbranch/internal/community"
 	"github.com/CRACKRAMMER/Inkbranch/internal/config"
 	"github.com/CRACKRAMMER/Inkbranch/internal/content"
 	"github.com/CRACKRAMMER/Inkbranch/internal/distribution"
@@ -34,7 +33,6 @@ type v2TestHarness struct {
 	state      *state.MemoryStore
 	mailer     *distribution.MemoryMailer
 	webhooks   *distribution.WebhookDispatcher
-	poller     *community.FeedPoller
 	contentDir string
 	passFile   string
 }
@@ -104,8 +102,8 @@ Draft only content not visible publicly.
 		UploadsDir:        uploadsDir,
 		BackupsDir:        backupsDir,
 		StorageDriver:     "local",
-		AdminEmail:        "crackrammer@gmail.com",
-		AdminName:         "CRACKRAMMER",
+		AdminEmail:        "admin@example.com",
+		AdminName:         "Admin",
 		AdminPasswordFile: passFile,
 		SMTPFrom:          "Inkbranch <noreply@blog.crackrammer.com>",
 	}
@@ -146,8 +144,6 @@ Draft only content not visible publicly.
 	mailer := &distribution.MemoryMailer{}
 	webhooks := distribution.NewWebhookDispatcher(cfg, st)
 	webhooks.AllowPrivateForTest = true
-	poller := community.NewFeedPoller()
-	poller.AllowPrivateForTest = true
 
 	srv, err := server.New(server.Options{
 		Config:   cfg,
@@ -156,7 +152,6 @@ Draft only content not visible publicly.
 		Storage:  media.NewLocalStorage(uploadsDir),
 		Mailer:   mailer,
 		Webhooks: webhooks,
-		Poller:   poller,
 		Store:    store,
 		MD:       mdRenderer,
 		OG:       ogRenderer,
@@ -172,7 +167,6 @@ Draft only content not visible publicly.
 		state:      st,
 		mailer:     mailer,
 		webhooks:   webhooks,
-		poller:     poller,
 		contentDir: contentDir,
 		passFile:   passFile,
 	}
@@ -256,16 +250,16 @@ func TestV2AdminAuthCSRF_TOTP_PATScopes(t *testing.T) {
 		t.Fatalf("expected high-entropy initial password, got length %d", len(initPassword))
 	}
 
-	cookie, csrf := h.loginAdmin("crackrammer@gmail.com", initPassword)
+	cookie, csrf := h.loginAdmin("admin@example.com", initPassword)
 
 	// CSRF missing on mutating admin route must return 403.
-	noCSRF := h.doJSON(http.MethodPut, "/api/v1/admin/settings", map[string]any{"feed_mode": "full"}, cookie, nil)
+	noCSRF := h.doJSON(http.MethodPut, "/api/v1/admin/settings", map[string]any{"comments_mode": "builtin"}, cookie, nil)
 	if noCSRF.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 without CSRF token, got %d", noCSRF.Code)
 	}
 
 	// Valid CSRF succeeds.
-	withCSRF := h.doJSON(http.MethodPut, "/api/v1/admin/settings", map[string]any{"feed_mode": "full"}, cookie, map[string]string{
+	withCSRF := h.doJSON(http.MethodPut, "/api/v1/admin/settings", map[string]any{"comments_mode": "builtin"}, cookie, map[string]string{
 		"X-CSRF-Token": csrf,
 	})
 	if withCSRF.Code != http.StatusOK {
@@ -305,7 +299,7 @@ func TestV2AdminAuthCSRF_TOTP_PATScopes(t *testing.T) {
 	}
 
 	mfaStep := h.doJSON(http.MethodPost, "/api/v1/auth/login", map[string]string{
-		"email":    "crackrammer@gmail.com",
+		"email":    "admin@example.com",
 		"password": initPassword,
 	}, nil, nil)
 	var mfaPrompt struct {
@@ -332,7 +326,7 @@ func TestV2AdminAuthCSRF_TOTP_PATScopes(t *testing.T) {
 
 	// Reusing the consumed recovery code must fail, whereas valid TOTP code succeeds.
 	mfaStep2 := h.doJSON(http.MethodPost, "/api/v1/auth/login", map[string]string{
-		"email":    "crackrammer@gmail.com",
+		"email":    "admin@example.com",
 		"password": initPassword,
 	}, nil, nil)
 	var mfaPrompt2 struct {
@@ -403,7 +397,7 @@ func TestV2AdminAuthCSRF_TOTP_PATScopes(t *testing.T) {
 func TestV2ContentRenameRedirectRevisionPreviewBackup(t *testing.T) {
 	h := newV2Harness(t)
 	pwBytes, _ := os.ReadFile(h.passFile)
-	cookie, csrf := h.loginAdmin("crackrammer@gmail.com", strings.TrimSpace(string(pwBytes)))
+	cookie, csrf := h.loginAdmin("admin@example.com", strings.TrimSpace(string(pwBytes)))
 	authH := map[string]string{"X-CSRF-Token": csrf}
 
 	// 1. Save a new note.
@@ -578,7 +572,7 @@ func TestV2ContentRenameRedirectRevisionPreviewBackup(t *testing.T) {
 func TestV2CommunityNewsletterFeedModeWebhookAnalytics(t *testing.T) {
 	h := newV2Harness(t)
 	pwBytes, _ := os.ReadFile(h.passFile)
-	cookie, csrf := h.loginAdmin("crackrammer@gmail.com", strings.TrimSpace(string(pwBytes)))
+	cookie, csrf := h.loginAdmin("admin@example.com", strings.TrimSpace(string(pwBytes)))
 	authH := map[string]string{"X-CSRF-Token": csrf}
 
 	// 1. Public Reactions toggle.
@@ -649,20 +643,15 @@ func TestV2CommunityNewsletterFeedModeWebhookAnalytics(t *testing.T) {
 		t.Fatalf("unexpected comment tree body: %s", cBody)
 	}
 
-	// 3. Friends RSS poll with local httptest feed server.
-	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/rss+xml")
-		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0"><channel><title>Friend Feed</title><link>https://friend.example.org</link>
-<item><title>Friend Article One</title><link>https://friend.example.org/p1</link><guid>p1</guid><description>Summary from friend blog</description><pubDate>Mon, 12 Oct 2026 08:00:00 GMT</pubDate></item>
-</channel></rss>`))
+	// 3. Friends directory apply -> approve -> public list (RSS polling removed).
+	friendSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
 	}))
-	defer rssSrv.Close()
+	defer friendSrv.Close()
 
 	applyRec := h.doJSON(http.MethodPost, "/api/v1/friends/apply", map[string]string{
 		"name":        "Friend Blog",
-		"url":         rssSrv.URL,
-		"feedUrl":     rssSrv.URL + "/feed.xml",
+		"url":         friendSrv.URL,
 		"description": "A test blog friend",
 	}, nil, nil)
 	if applyRec.Code != http.StatusCreated {
@@ -684,12 +673,12 @@ func TestV2CommunityNewsletterFeedModeWebhookAnalytics(t *testing.T) {
 		t.Fatalf("approve friend failed: %d %s", approveFriend.Code, approveFriend.Body.String())
 	}
 	pollRec := h.doJSON(http.MethodPost, "/api/v1/admin/friends/poll", nil, cookie, authH)
-	if pollRec.Code != http.StatusOK || !strings.Contains(pollRec.Body.String(), `"itemsUpdated":1`) {
-		t.Fatalf("expected 1 friend feed item polled, got %d %s", pollRec.Code, pollRec.Body.String())
+	if pollRec.Code != http.StatusNotFound && pollRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected removed /api/v1/admin/friends/poll to return 404/405, got %d %s", pollRec.Code, pollRec.Body.String())
 	}
 	pubFriends := h.doJSON(http.MethodGet, "/api/v1/friends", nil, nil, nil)
-	if pubFriends.Code != http.StatusOK || !strings.Contains(pubFriends.Body.String(), "Friend Article One") {
-		t.Fatalf("expected friend article in public friends payload, got %d %s", pubFriends.Code, pubFriends.Body.String())
+	if pubFriends.Code != http.StatusOK || !strings.Contains(pubFriends.Body.String(), "Friend Blog") || strings.Contains(pubFriends.Body.String(), `"feeds"`) {
+		t.Fatalf("expected pure blogroll in public friends payload, got %d %s", pubFriends.Code, pubFriends.Body.String())
 	}
 
 	// 4. Double Opt-In Newsletter + Campaign + RFC 8058 One-Click Unsubscribe.
@@ -731,15 +720,13 @@ func TestV2CommunityNewsletterFeedModeWebhookAnalytics(t *testing.T) {
 		t.Fatalf("unsubscribe failed: %d %s", unsubRec.Code, unsubRec.Body.String())
 	}
 
-	// 5. Dynamic feed_mode (full -> summary).
-	feedFull := h.doJSON(http.MethodGet, "/feed.xml", nil, nil, nil)
-	if feedFull.Code != http.StatusOK || !strings.Contains(feedFull.Body.String(), "FULL_BODY_SENTINEL_MARKER_XYZ") {
-		t.Fatalf("expected full body in default feed.xml")
+	// 5. Dynamic site settings (comments_mode & RSS endpoints removed).
+	setRec := h.doJSON(http.MethodPut, "/api/v1/admin/settings", map[string]any{"comments_mode": "giscus", "site_name": "Inkbranch Custom"}, cookie, authH)
+	if setRec.Code != http.StatusOK || !strings.Contains(setRec.Body.String(), `"Inkbranch Custom"`) || strings.Contains(setRec.Body.String(), `"feed_mode"`) {
+		t.Fatalf("unexpected settings update response: %d %s", setRec.Code, setRec.Body.String())
 	}
-	_ = h.doJSON(http.MethodPut, "/api/v1/admin/settings", map[string]any{"feed_mode": "summary"}, cookie, authH)
-	feedSummary := h.doJSON(http.MethodGet, "/feed.xml", nil, nil, nil)
-	if feedSummary.Code != http.StatusOK || strings.Contains(feedSummary.Body.String(), "FULL_BODY_SENTINEL_MARKER_XYZ") || !strings.Contains(feedSummary.Body.String(), "阅读全文") {
-		t.Fatalf("expected summary-only feed.xml without sentinel, got: %s", feedSummary.Body.String())
+	if feedGone := h.doJSON(http.MethodGet, "/feed.xml", nil, nil, nil); feedGone.Code != http.StatusNotFound {
+		t.Fatalf("expected /feed.xml 404 after RSS removal, got %d", feedGone.Code)
 	}
 
 	// 6. HMAC-SHA256 signed Webhook test delivery.

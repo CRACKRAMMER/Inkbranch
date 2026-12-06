@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, Folder, Rss, Tag } from 'lucide-react'
+import { ArrowLeft, Folder, Tag } from 'lucide-react'
 import { ContentCard } from '../components/ContentCard'
 import { listContent, listTags } from '../lib/api'
 
@@ -29,7 +29,7 @@ export function TagsPage() {
           主题标签云
         </h1>
         <p className="text-sm text-[var(--text-secondary)]">
-          共汇集 {tags.length} 个主题标签，每个标签均提供独立 RSS 订阅源。
+          共汇集 {tags.length} 个主题标签，点击标签浏览相关文章与随笔。
         </p>
       </header>
 
@@ -87,14 +87,6 @@ export function TagDetailPage({ tag }: { tag: string }) {
             共 {items.length} 篇带此标签的内容
           </p>
         </div>
-
-        <a
-          href={`/tags/${encodeURIComponent(tag)}/feed.xml`}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--accent)]"
-        >
-          <Rss className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>订阅该标签 RSS</span>
-        </a>
       </header>
 
       {isLoading ? (
@@ -142,14 +134,6 @@ export function CategoryDetailPage({ category }: { category: string }) {
             共 {items.length} 篇已发布内容
           </p>
         </div>
-
-        <a
-          href={`/categories/${encodeURIComponent(category)}/feed.xml`}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--accent)]"
-        >
-          <Rss className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>订阅该分类 RSS</span>
-        </a>
       </header>
 
       {isLoading ? (

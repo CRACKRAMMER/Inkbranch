@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	PKCECookieName          = "ibr_pkce"
-	ReaderSessionCookieName = "ibr_reader"
+	PKCECookieName              = "ibr_pkce"
+	ReaderSessionCookieName     = "ibr_reader"
+	HostReaderSessionCookieName = "__Host-ibr_reader"
 
 	CitadelHeaderUserID      = "X-Citadel-User-ID"
 	CitadelHeaderEmail       = "X-Citadel-Email"
@@ -447,33 +448,92 @@ func (s *Service) ClearPKCECookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// SetReaderSessionCookie seals the reader's Citadel OAuth session into an HttpOnly SameSite=Lax cookie.
+func (s *Service) readerSessionCookieName(r *http.Request) string {
+	if s.IsRequestHTTPS(r) {
+		return HostReaderSessionCookieName
+	}
+	return ReaderSessionCookieName
+}
+
+func (s *Service) readReaderCookieValue(r *http.Request) (string, error) {
+	if r == nil {
+		return "", ErrUnauthorized
+	}
+	targetName := s.readerSessionCookieName(r)
+	var val string
+	matches := 0
+	for _, c := range r.Cookies() {
+		if c.Name != targetName {
+			continue
+		}
+		matches++
+		if matches > 1 {
+			return "", ErrUnauthorized
+		}
+		val = strings.TrimSpace(c.Value)
+	}
+	if matches != 1 || val == "" {
+		return "", ErrUnauthorized
+	}
+	return val, nil
+}
+
+// SetReaderSessionCookie seals the reader's Citadel OAuth session into an HttpOnly SameSite=Lax cookie
+// using the __Host- prefix on HTTPS deployments.
 func (s *Service) SetReaderSessionCookie(w http.ResponseWriter, r *http.Request, sess ReaderSession) error {
 	val, err := s.sealPayload(sess)
 	if err != nil {
 		return err
 	}
+	isHTTPS := s.IsRequestHTTPS(r)
 	http.SetCookie(w, &http.Cookie{
-		Name:     ReaderSessionCookieName,
+		Name:     s.readerSessionCookieName(r),
 		Value:    val,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   s.IsRequestHTTPS(r),
+		Secure:   isHTTPS,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   readerCookieMaxAge,
 		Expires:  time.Now().UTC().Add(time.Duration(readerCookieMaxAge) * time.Second),
 	})
+	if isHTTPS && r != nil {
+		if legacy, lerr := r.Cookie(ReaderSessionCookieName); lerr == nil && legacy != nil {
+			http.SetCookie(w, &http.Cookie{
+				Name:     ReaderSessionCookieName,
+				Value:    "",
+				Path:     "/",
+				HttpOnly: true,
+				Secure:   true,
+				SameSite: http.SameSiteLaxMode,
+				MaxAge:   -1,
+				Expires:  time.Unix(0, 0).UTC(),
+			})
+		}
+	}
 	return nil
 }
 
-// ClearReaderSessionCookie expires the reader session cookie.
+// ClearReaderSessionCookie expires both the __Host- HTTPS cookie and legacy reader session cookie.
 func (s *Service) ClearReaderSessionCookie(w http.ResponseWriter, r *http.Request) {
+	isHTTPS := s.IsRequestHTTPS(r)
+	if isHTTPS {
+		http.SetCookie(w, &http.Cookie{
+			Name:     HostReaderSessionCookieName,
+			Value:    "",
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   -1,
+			Expires:  time.Unix(0, 0).UTC(),
+		})
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     ReaderSessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   s.IsRequestHTTPS(r),
+		Secure:   isHTTPS,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 		Expires:  time.Unix(0, 0).UTC(),
@@ -486,12 +546,12 @@ func (s *Service) ReadReaderSessionRaw(r *http.Request) (*ReaderSession, error) 
 	if !s.cfg.UsesCitadel() || r == nil {
 		return nil, ErrUnauthorized
 	}
-	c, err := r.Cookie(ReaderSessionCookieName)
-	if err != nil || strings.TrimSpace(c.Value) == "" {
+	rawVal, err := s.readReaderCookieValue(r)
+	if err != nil {
 		return nil, ErrUnauthorized
 	}
 	var sess ReaderSession
-	if err := s.unsealPayload(c.Value, &sess); err != nil {
+	if err := s.unsealPayload(rawVal, &sess); err != nil {
 		return nil, ErrUnauthorized
 	}
 	if sess.UserID == "" && sess.AccessToken == "" && sess.RefreshToken == "" {
@@ -505,12 +565,12 @@ func (s *Service) AuthenticateReader(r *http.Request) (*ReaderSession, error) {
 	if !s.cfg.UsesCitadel() {
 		return nil, ErrUnauthorized
 	}
-	c, err := r.Cookie(ReaderSessionCookieName)
-	if err != nil || strings.TrimSpace(c.Value) == "" {
+	rawVal, err := s.readReaderCookieValue(r)
+	if err != nil {
 		return nil, ErrUnauthorized
 	}
 	var sess ReaderSession
-	if err := s.unsealPayload(c.Value, &sess); err != nil {
+	if err := s.unsealPayload(rawVal, &sess); err != nil {
 		return nil, ErrUnauthorized
 	}
 	if sess.UserID == "" || sess.AccessToken == "" || time.Now().UTC().After(sess.ExpiresAt) {
@@ -525,12 +585,12 @@ func (s *Service) AuthenticateOrRefreshReader(w http.ResponseWriter, r *http.Req
 	if !s.cfg.UsesCitadel() {
 		return nil, ErrUnauthorized
 	}
-	c, err := r.Cookie(ReaderSessionCookieName)
-	if err != nil || strings.TrimSpace(c.Value) == "" {
+	rawVal, err := s.readReaderCookieValue(r)
+	if err != nil {
 		return nil, ErrUnauthorized
 	}
 	var sess ReaderSession
-	if err := s.unsealPayload(c.Value, &sess); err != nil {
+	if err := s.unsealPayload(rawVal, &sess); err != nil {
 		return nil, ErrUnauthorized
 	}
 	if sess.UserID == "" || sess.AccessToken == "" {
@@ -554,6 +614,13 @@ func (s *Service) AuthenticateOrRefreshReader(w http.ResponseWriter, r *http.Req
 
 	tokResp, err := cit.RefreshOAuthToken(r.Context(), sess.RefreshToken)
 	if err != nil {
+		var apiErr *citadel.APIError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
+			if w != nil {
+				s.ClearReaderSessionCookie(w, r)
+			}
+			return nil, ErrUnauthorized
+		}
 		if now.After(sess.ExpiresAt) {
 			if w != nil {
 				s.ClearReaderSessionCookie(w, r)

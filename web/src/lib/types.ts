@@ -276,7 +276,6 @@ export interface FriendLinkItem {
   id: string
   name: string
   url: string
-  feedUrl?: string
   avatarUrl?: string
   description: string
   category?: string
@@ -284,20 +283,8 @@ export interface FriendLinkItem {
   lastCheckedAt?: string
 }
 
-export interface FriendFeedItem {
-  id: string
-  friendName: string
-  friendUrl: string
-  friendAvatar?: string
-  title: string
-  url: string
-  summary?: string
-  publishedAt: string
-}
-
 export interface FriendsResponse {
   links: FriendLinkItem[]
-  feeds: FriendFeedItem[]
 }
 
 export interface PreviewResponse {

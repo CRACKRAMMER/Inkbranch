@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/CRACKRAMMER/Inkbranch/internal/auth"
-	"github.com/CRACKRAMMER/Inkbranch/internal/community"
 	"github.com/CRACKRAMMER/Inkbranch/internal/config"
 	"github.com/CRACKRAMMER/Inkbranch/internal/content"
 	"github.com/CRACKRAMMER/Inkbranch/internal/db"
@@ -259,8 +258,8 @@ func TestPostgresFullServerWorkflow(t *testing.T) {
 		UploadsDir:        uploadsDir,
 		BackupsDir:        backupsDir,
 		StorageDriver:     "local",
-		AdminEmail:        "crackrammer@gmail.com",
-		AdminName:         "CRACKRAMMER",
+		AdminEmail:        "admin@example.com",
+		AdminName:         "Admin",
 		AdminPasswordFile: passFile,
 		SMTPFrom:          "Inkbranch <noreply@blog.crackrammer.com>",
 	}
@@ -286,7 +285,7 @@ func TestPostgresFullServerWorkflow(t *testing.T) {
 	}
 	initPassword := strings.TrimSpace(string(pwBytes))
 
-	adminUser, err := pgStore.GetUserByEmail(ctx, "crackrammer@gmail.com")
+	adminUser, err := pgStore.GetUserByEmail(ctx, "admin@example.com")
 	if err != nil || adminUser == nil {
 		t.Fatalf("GetUserByEmail failed: user=%v err=%v", adminUser, err)
 	}
@@ -338,8 +337,6 @@ func TestPostgresFullServerWorkflow(t *testing.T) {
 	mailer := &distribution.MemoryMailer{}
 	webhooks := distribution.NewWebhookDispatcher(cfg, pgStore)
 	webhooks.AllowPrivateForTest = true
-	poller := community.NewFeedPoller()
-	poller.AllowPrivateForTest = true
 
 	srv, err := server.New(server.Options{
 		Config:   cfg,
@@ -350,7 +347,6 @@ func TestPostgresFullServerWorkflow(t *testing.T) {
 		Storage:  media.NewLocalStorage(uploadsDir),
 		Mailer:   mailer,
 		Webhooks: webhooks,
-		Poller:   poller,
 		Store:    store,
 		MD:       mdRenderer,
 		OG:       ogRenderer,
@@ -385,7 +381,7 @@ func TestPostgresFullServerWorkflow(t *testing.T) {
 
 	// 2. Admin login -> cookie + CSRF token.
 	loginRec := doPGRequest(t, srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
-		"email":    "crackrammer@gmail.com",
+		"email":    "admin@example.com",
 		"password": initPassword,
 	}, nil, nil)
 	if loginRec.Code != http.StatusOK {

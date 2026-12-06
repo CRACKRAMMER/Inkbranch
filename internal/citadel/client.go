@@ -21,6 +21,8 @@ const (
 	maxIntrospectCacheItems = 512
 	defaultBrandingTTL      = 60 * time.Second
 	fallbackBrandingTTL     = 15 * time.Second
+	refreshRotationCacheTTL = 15 * time.Second
+	maxRefreshCacheItems    = 256
 )
 
 // Config holds the settings required for Inkbranch to communicate with Citadel.
@@ -43,6 +45,20 @@ type RoleDefinition struct {
 	Permissions []string `json:"permissions"`
 }
 
+// LocalizedText holds bilingual zh/en text for Citadel Waypost portal cards.
+type LocalizedText struct {
+	ZH string `json:"zh"`
+	EN string `json:"en"`
+}
+
+// AppPublicMeta describes an application's Waypost portal card metadata.
+type AppPublicMeta struct {
+	Title       LocalizedText `json:"title"`
+	Tag         LocalizedText `json:"tag"`
+	Description LocalizedText `json:"description"`
+	Accent      string        `json:"accent,omitempty"`
+}
+
 // RegisterPayload is the idempotent startup registration body sent to Citadel.
 type RegisterPayload struct {
 	AppID                  string           `json:"app_id"`
@@ -58,6 +74,9 @@ type RegisterPayload struct {
 	RegistrationPolicy     string           `json:"registration_policy,omitempty"`
 	LegacyTokenPassthrough bool             `json:"legacy_token_passthrough"`
 	PreservePolicy         *bool            `json:"preserve_policy,omitempty"`
+	PublicVisible          *bool            `json:"public_visible,omitempty"`
+	PublicSortOrder        *int             `json:"public_sort_order,omitempty"`
+	PublicMeta             *AppPublicMeta   `json:"public_meta,omitempty"`
 	OAuthRedirectURIs      []string         `json:"oauth_redirect_uris"`
 	DefinedRoles           []RoleDefinition `json:"defined_roles"`
 }
@@ -73,22 +92,28 @@ type RegisterResponse struct {
 
 // Branding describes the active identity provider white-label branding and Orbital Ring icons.
 type Branding struct {
-	Name        string `json:"name"`
-	Mark        string `json:"mark,omitempty"`
-	LogoURL     string `json:"logoUrl,omitempty"`
-	IconURL     string `json:"iconUrl,omitempty"`
-	IconMonoURL string `json:"iconMonoUrl,omitempty"`
-	FaviconURL  string `json:"faviconUrl,omitempty"`
-	Subtitle    string `json:"subtitle,omitempty"`
+	Name               string `json:"name"`
+	Mark               string `json:"mark,omitempty"`
+	LogoURL            string `json:"logoUrl,omitempty"`
+	IconURL            string `json:"iconUrl,omitempty"`
+	IconMonoURL        string `json:"iconMonoUrl,omitempty"`
+	FaviconURL         string `json:"faviconUrl,omitempty"`
+	Subtitle           string `json:"subtitle,omitempty"`
+	AllowRegistration  bool   `json:"allowRegistration"`
+	DefaultBackground  string `json:"defaultBackground,omitempty"`
+	BackgroundImageURL string `json:"backgroundImageUrl,omitempty"`
 }
 
 type publicBrandingWire struct {
-	Name       string `json:"name"`
-	Mark       string `json:"mark"`
-	LogoURL    string `json:"logo_url"`
-	IconURL    string `json:"icon_url"`
-	FaviconURL string `json:"favicon_url"`
-	Subtitle   string `json:"subtitle"`
+	Name               string `json:"name"`
+	Mark               string `json:"mark"`
+	LogoURL            string `json:"logo_url"`
+	IconURL            string `json:"icon_url"`
+	FaviconURL         string `json:"favicon_url"`
+	Subtitle           string `json:"subtitle"`
+	AllowRegistration  *bool  `json:"allow_registration,omitempty"`
+	DefaultBackground  string `json:"default_background,omitempty"`
+	BackgroundImageURL string `json:"background_image_url,omitempty"`
 }
 
 // UserInfo represents a Citadel identity returned by introspection or OAuth token exchange.
@@ -147,6 +172,17 @@ type cachedIntrospection struct {
 	cachedUntil time.Time
 }
 
+type cachedRefresh struct {
+	result      OAuthTokenResponse
+	cachedUntil time.Time
+}
+
+type refreshCall struct {
+	done chan struct{}
+	res  *OAuthTokenResponse
+	err  error
+}
+
 // Client handles backend-to-backend integration with Citadel.
 type Client struct {
 	appID              string
@@ -160,8 +196,15 @@ type Client struct {
 	httpClient         *http.Client
 	logger             *slog.Logger
 
+	policyMu               sync.RWMutex
+	liveRegistrationPolicy string
+
 	cacheMu         sync.RWMutex
 	introspectCache map[string]cachedIntrospection
+
+	refreshMu       sync.Mutex
+	refreshInFlight map[string]*refreshCall
+	refreshCache    map[string]cachedRefresh
 
 	brandMu          sync.RWMutex
 	brandCache       Branding
@@ -176,7 +219,7 @@ func NewClient(cfg Config, logger *slog.Logger) *Client {
 	}
 	siteURL := strings.TrimRight(strings.TrimSpace(cfg.SiteURL), "/")
 	if siteURL == "" {
-		siteURL = "https://blog.crackrammer.com"
+		siteURL = "http://localhost:3000"
 	}
 	upstreamURL := strings.TrimRight(strings.TrimSpace(cfg.UpstreamURL), "/")
 	if upstreamURL == "" {
@@ -194,18 +237,46 @@ func NewClient(cfg Config, logger *slog.Logger) *Client {
 		logger = slog.Default()
 	}
 	return &Client{
-		appID:              appID,
-		internalURL:        strings.TrimRight(strings.TrimSpace(cfg.InternalURL), "/"),
-		publicURL:          strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
-		internalSecret:     strings.TrimSpace(cfg.InternalSecret),
-		siteURL:            siteURL,
-		upstreamURL:        upstreamURL,
-		registrationPolicy: regPolicy,
-		brandNameOverride:  strings.TrimSpace(cfg.BrandNameOverride),
-		httpClient:         httpClient,
-		logger:             logger,
-		introspectCache:    make(map[string]cachedIntrospection),
+		appID:                  appID,
+		internalURL:            strings.TrimRight(strings.TrimSpace(cfg.InternalURL), "/"),
+		publicURL:              strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
+		internalSecret:         strings.TrimSpace(cfg.InternalSecret),
+		siteURL:                siteURL,
+		upstreamURL:            upstreamURL,
+		registrationPolicy:     regPolicy,
+		liveRegistrationPolicy: regPolicy,
+		brandNameOverride:      strings.TrimSpace(cfg.BrandNameOverride),
+		httpClient:             httpClient,
+		logger:                 logger,
+		introspectCache:        make(map[string]cachedIntrospection),
+		refreshInFlight:        make(map[string]*refreshCall),
+		refreshCache:           make(map[string]cachedRefresh),
 	}
+}
+
+// LiveRegistrationPolicy returns the latest registration policy synchronized from Citadel
+// (falling back to the configured startup default before registration completes).
+func (c *Client) LiveRegistrationPolicy() string {
+	if c == nil {
+		return "disabled"
+	}
+	c.policyMu.RLock()
+	p := c.liveRegistrationPolicy
+	c.policyMu.RUnlock()
+	if p == "" {
+		return c.registrationPolicy
+	}
+	return p
+}
+
+func (c *Client) setLiveRegistrationPolicy(policy string) {
+	p := strings.ToLower(strings.TrimSpace(policy))
+	if p != "open" && p != "disabled" {
+		return
+	}
+	c.policyMu.Lock()
+	c.liveRegistrationPolicy = p
+	c.policyMu.Unlock()
 }
 
 // AppID returns the configured Citadel application ID.
@@ -254,10 +325,12 @@ func DefaultDefinedRoles() []RoleDefinition {
 // RegisterApp idempotently registers or updates Inkbranch's metadata and roles in Citadel.
 func (c *Client) RegisterApp(ctx context.Context) (*RegisterResponse, error) {
 	preservePolicy := true
+	publicVisible := true
+	publicSortOrder := 10
 	payload := RegisterPayload{
 		AppID:                  c.appID,
 		Name:                   "Inkbranch",
-		Description:            "CRACKRAMMER Personal Knowledge System & Publishing Platform",
+		Description:            "Personal Knowledge System & Publishing Platform",
 		IconURL:                c.siteURL + "/favicon.svg",
 		PublicURL:              c.siteURL,
 		APIOrigin:              c.siteURL,
@@ -268,12 +341,23 @@ func (c *Client) RegisterApp(ctx context.Context) (*RegisterResponse, error) {
 		RegistrationPolicy:     c.registrationPolicy,
 		LegacyTokenPassthrough: true,
 		PreservePolicy:         &preservePolicy,
-		OAuthRedirectURIs:      []string{c.siteURL + "/api/v1/public/auth/callback"},
-		DefinedRoles:           DefaultDefinedRoles(),
+		PublicVisible:          &publicVisible,
+		PublicSortOrder:        &publicSortOrder,
+		PublicMeta: &AppPublicMeta{
+			Title:       LocalizedText{ZH: "Inkbranch", EN: "Inkbranch"},
+			Tag:         LocalizedText{ZH: "技术博客", EN: "Tech Blog"},
+			Description: LocalizedText{ZH: "随笔、工程笔记与深度技术写作", EN: "Essays, engineering notes, and deep technical writing"},
+			Accent:      "blue",
+		},
+		OAuthRedirectURIs: []string{c.siteURL + "/api/v1/public/auth/callback"},
+		DefinedRoles:      DefaultDefinedRoles(),
 	}
 	var out RegisterResponse
 	if err := c.doInternalJSON(ctx, http.MethodPost, "/internal/v1/apps/register", payload, true, &out); err != nil {
 		return nil, err
+	}
+	if out.RegistrationPolicy != "" {
+		c.setLiveRegistrationPolicy(out.RegistrationPolicy)
 	}
 	return &out, nil
 }
@@ -296,11 +380,15 @@ func (c *Client) StartAutoRegister(ctx context.Context) {
 					"app_id", res.AppID,
 					"oauth_client_id", res.OAuthClientID,
 					"login_policy", res.LoginPolicy,
+					"registration_policy", res.RegistrationPolicy,
 				)
 				warmCtx, warmCancel := context.WithTimeout(ctx, 3*time.Second)
 				brand := c.GetBranding(warmCtx)
 				warmCancel()
-				c.logger.Info("loaded Citadel public branding", "brand_name", brand.Name)
+				c.logger.Info("loaded Citadel public branding",
+					"brand_name", brand.Name,
+					"allow_registration", brand.AllowRegistration,
+				)
 				return
 			}
 			c.logger.Warn("citadel app registration attempt failed; retrying",
@@ -389,14 +477,19 @@ func (c *Client) IntrospectToken(ctx context.Context, rawToken string) (*Introsp
 	return &cloned, nil
 }
 
-// InvalidateTokenCache removes a cached introspection result if present.
+// InvalidateTokenCache removes cached introspection and refresh rotation entries for rawToken.
 func (c *Client) InvalidateTokenCache(rawToken string) {
 	if c == nil || strings.TrimSpace(rawToken) == "" {
 		return
 	}
+	key := tokenCacheKey(strings.TrimSpace(rawToken))
 	c.cacheMu.Lock()
-	delete(c.introspectCache, tokenCacheKey(strings.TrimSpace(rawToken)))
+	delete(c.introspectCache, key)
 	c.cacheMu.Unlock()
+
+	c.refreshMu.Lock()
+	delete(c.refreshCache, key)
+	c.refreshMu.Unlock()
 }
 
 // ExchangeOAuthCode exchanges an OAuth2 authorization code and PKCE verifier via Citadel's internal endpoint.
@@ -416,17 +509,82 @@ func (c *Client) ExchangeOAuthCode(ctx context.Context, code, redirectURI, codeV
 }
 
 // RefreshOAuthToken refreshes a Citadel OAuth2 access token using a stored refresh_token.
+// Concurrent requests carrying the same refresh_token share a single upstream Citadel RPC
+// and a brief post-rotation cache so atomic refresh-token rotation never triggers Citadel's
+// reuse-detection family revocation.
 func (c *Client) RefreshOAuthToken(ctx context.Context, refreshToken string) (*OAuthTokenResponse, error) {
+	tok := strings.TrimSpace(refreshToken)
+	if tok == "" {
+		return nil, fmt.Errorf("refresh token is required")
+	}
+	key := tokenCacheKey(tok)
+	now := time.Now().UTC()
+
+	c.refreshMu.Lock()
+	if cached, ok := c.refreshCache[key]; ok && now.Before(cached.cachedUntil) {
+		c.refreshMu.Unlock()
+		cloned := cloneOAuthTokenResponse(cached.result)
+		return &cloned, nil
+	}
+	if call, ok := c.refreshInFlight[key]; ok {
+		c.refreshMu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return nil, call.err
+			}
+			cloned := cloneOAuthTokenResponse(*call.res)
+			return &cloned, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &refreshCall{done: make(chan struct{})}
+	c.refreshInFlight[key] = call
+	c.refreshMu.Unlock()
+
+	rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	payload := map[string]string{
 		"grant_type":    "refresh_token",
 		"client_id":     c.OAuthClientID(),
-		"refresh_token": refreshToken,
+		"refresh_token": tok,
 	}
 	var out OAuthTokenResponse
-	if err := c.doInternalJSON(ctx, http.MethodPost, "/internal/v1/oauth/token", payload, c.internalSecret != "", &out); err != nil {
+	err := c.doInternalJSON(rpcCtx, http.MethodPost, "/internal/v1/oauth/token", payload, c.internalSecret != "", &out)
+	cancel()
+
+	c.refreshMu.Lock()
+	delete(c.refreshInFlight, key)
+	if err == nil {
+		stored := cloneOAuthTokenResponse(out)
+		call.res = &stored
+		until := time.Now().UTC().Add(refreshRotationCacheTTL)
+		if len(c.refreshCache) >= maxRefreshCacheItems {
+			pruneNow := time.Now().UTC()
+			for k, v := range c.refreshCache {
+				if !pruneNow.Before(v.cachedUntil) {
+					delete(c.refreshCache, k)
+				}
+			}
+			if len(c.refreshCache) >= maxRefreshCacheItems {
+				clear(c.refreshCache)
+			}
+		}
+		c.refreshCache[key] = cachedRefresh{
+			result:      stored,
+			cachedUntil: until,
+		}
+	} else {
+		call.err = err
+	}
+	close(call.done)
+	c.refreshMu.Unlock()
+
+	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	cloned := cloneOAuthTokenResponse(out)
+	return &cloned, nil
 }
 
 // RevokeOAuthToken revokes a Citadel OAuth2 access or refresh token via RFC 7009 POST /oauth/revoke.
@@ -520,8 +678,27 @@ func (c *Client) GetBranding(ctx context.Context) Branding {
 	if u := sanitizeBrandAssetURL(wire.FaviconURL, c.publicURL); u != "" {
 		resolved.FaviconURL = u
 	}
+	if wire.AllowRegistration != nil {
+		resolved.AllowRegistration = *wire.AllowRegistration
+	}
+	if bg := strings.TrimSpace(wire.DefaultBackground); bg != "" {
+		resolved.DefaultBackground = bg
+	}
+	if u := sanitizeBrandAssetURL(wire.BackgroundImageURL, c.publicURL); u != "" {
+		resolved.BackgroundImageURL = u
+	}
 	c.storeBrandingCache(resolved, now.Add(defaultBrandingTTL))
 	return resolved
+}
+
+// ClearBrandingCache invalidates the cached public branding snapshot.
+func (c *Client) ClearBrandingCache() {
+	if c == nil {
+		return
+	}
+	c.brandMu.Lock()
+	c.brandCachedUntil = time.Time{}
+	c.brandMu.Unlock()
 }
 
 func (c *Client) storeBrandingCache(b Branding, until time.Time) {
@@ -645,6 +822,18 @@ func cloneIntrospectResult(in IntrospectResult) IntrospectResult {
 	out := in
 	if len(in.Scopes) > 0 {
 		out.Scopes = append([]string(nil), in.Scopes...)
+	}
+	return out
+}
+
+func cloneOAuthTokenResponse(in OAuthTokenResponse) OAuthTokenResponse {
+	out := in
+	if in.AppGrant != nil {
+		grant := *in.AppGrant
+		if len(in.AppGrant.Permissions) > 0 {
+			grant.Permissions = append([]string(nil), in.AppGrant.Permissions...)
+		}
+		out.AppGrant = &grant
 	}
 	return out
 }

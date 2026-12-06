@@ -233,7 +233,7 @@ export async function getFriends(): Promise<FriendsResponse> {
     return await fetchJSON<FriendsResponse>('/api/v1/friends')
   } catch (err) {
     if (err instanceof APIError && err.status === 404) {
-      return { links: [], feeds: [] }
+      return { links: [] }
     }
     throw err
   }
@@ -242,7 +242,6 @@ export async function getFriends(): Promise<FriendsResponse> {
 export function applyFriendLink(payload: {
   name: string
   url: string
-  feedUrl?: string
   avatarUrl?: string
   description: string
   contactEmail?: string

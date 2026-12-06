@@ -389,7 +389,6 @@ func (s *Server) handleGetFriends(w http.ResponseWriter, r *http.Request) {
 		ID            string `json:"id"`
 		Name          string `json:"name"`
 		URL           string `json:"url"`
-		FeedURL       string `json:"feedUrl,omitempty"`
 		AvatarURL     string `json:"avatarUrl,omitempty"`
 		Description   string `json:"description"`
 		Category      string `json:"category,omitempty"`
@@ -415,7 +414,6 @@ func (s *Server) handleGetFriends(w http.ResponseWriter, r *http.Request) {
 			ID:            fl.ID.String(),
 			Name:          fl.Name,
 			URL:           fl.URL,
-			FeedURL:       fl.FeedURL,
 			AvatarURL:     fl.AvatarURL,
 			Description:   fl.Description,
 			Category:      fl.GroupName,
@@ -424,37 +422,8 @@ func (s *Server) handleGetFriends(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	rawFeeds, err := s.state.ListFriendFeedItems(r.Context(), 30)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "Failed to load friend feeds", err.Error())
-		return
-	}
-	type friendFeedDTO struct {
-		ID           string `json:"id"`
-		FriendName   string `json:"friendName"`
-		FriendURL    string `json:"friendUrl"`
-		FriendAvatar string `json:"friendAvatar,omitempty"`
-		Title        string `json:"title"`
-		URL          string `json:"url"`
-		Summary      string `json:"summary,omitempty"`
-		PublishedAt  string `json:"publishedAt"`
-	}
-	feeds := make([]friendFeedDTO, 0, len(rawFeeds))
-	for _, it := range rawFeeds {
-		feeds = append(feeds, friendFeedDTO{
-			ID:           it.ID.String(),
-			FriendName:   it.FriendName,
-			FriendURL:    it.FriendURL,
-			FriendAvatar: it.FriendAvatar,
-			Title:        it.Title,
-			URL:          it.Link,
-			Summary:      it.Summary,
-			PublishedAt:  it.PublishedAt.UTC().Format(time.RFC3339),
-		})
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"links": links,
-		"feeds": feeds,
 	})
 }
 
@@ -462,7 +431,6 @@ func (s *Server) handleApplyFriend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name           string `json:"name"`
 		URL            string `json:"url"`
-		FeedURL        string `json:"feedUrl"`
 		AvatarURL      string `json:"avatarUrl"`
 		Description    string `json:"description"`
 		ContactEmail   string `json:"contactEmail"`
@@ -490,21 +458,13 @@ func (s *Server) handleApplyFriend(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "Invalid name or description", "")
 		return
 	}
-	allowPriv := s.poller != nil && s.poller.AllowPrivateForTest
+	allowPriv := s.webhooks != nil && s.webhooks.AllowPrivateForTest
 	siteURL, err := community.ValidatePublicURL(body.URL, allowPriv)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "Invalid site URL", err.Error())
 		return
 	}
-	var feedURLStr, avatarURLStr string
-	if strings.TrimSpace(body.FeedURL) != "" {
-		fu, err := community.ValidatePublicURL(body.FeedURL, allowPriv)
-		if err != nil {
-			writeAPIError(w, http.StatusBadRequest, "Invalid feedUrl", err.Error())
-			return
-		}
-		feedURLStr = fu.String()
-	}
+	var avatarURLStr string
 	if strings.TrimSpace(body.AvatarURL) != "" {
 		au, err := community.ValidateOptionalURL(body.AvatarURL)
 		if err != nil {
@@ -524,7 +484,6 @@ func (s *Server) handleApplyFriend(w http.ResponseWriter, r *http.Request) {
 		ID:          uuid.New(),
 		Name:        name,
 		URL:         siteURL.String(),
-		FeedURL:     feedURLStr,
 		AvatarURL:   avatarURLStr,
 		Description: desc,
 		GroupName:   "Friends",

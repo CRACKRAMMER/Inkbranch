@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, BookMarked, FolderGit2, Layers, NotebookPen, Rss, Sparkles, Tag } from 'lucide-react'
+import { ArrowRight, BookMarked, FolderGit2, Layers, NotebookPen, Sparkles, Tag } from 'lucide-react'
 import { ContentCard } from '../components/ContentCard'
 import { getHome, listContent } from '../lib/api'
 import { formatDateISO, projectStatusMeta } from '../lib/format'
@@ -64,7 +64,7 @@ export function HomePage() {
           <div className="max-w-2xl space-y-3">
             <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
               <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
-              <span>CRACKRAMMER · 数字花园与长期技术专栏</span>
+              <span>数字花园与长期技术专栏</span>
             </div>
             <h1
               id="page-heading"
@@ -104,13 +104,6 @@ export function HomePage() {
               </Link>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
-              <a
-                href="/feed.xml"
-                className="inline-flex items-center gap-1 hover:text-[var(--accent)]"
-              >
-                <Rss className="h-3.5 w-3.5" aria-hidden="true" /> RSS 订阅
-              </a>
-              <span aria-hidden="true">·</span>
               <a
                 href="/llms.txt"
                 className="inline-flex items-center gap-1 hover:text-[var(--accent)]"

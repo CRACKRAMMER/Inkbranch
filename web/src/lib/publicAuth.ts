@@ -38,7 +38,7 @@ export async function getPublicAuthMe(): Promise<PublicAuthMeResponse> {
   return (await res.json()) as PublicAuthMeResponse
 }
 
-export async function logoutPublicReader(): Promise<{ ok?: boolean; citadelLogoutUrl?: string }> {
+export async function logoutPublicReader(): Promise<{ ok?: boolean }> {
   const res = await fetch('/api/v1/public/auth/logout', {
     method: 'POST',
     credentials: 'same-origin',
@@ -47,7 +47,7 @@ export async function logoutPublicReader(): Promise<{ ok?: boolean; citadelLogou
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`)
   }
-  return (await res.json()) as { ok?: boolean; citadelLogoutUrl?: string }
+  return (await res.json()) as { ok?: boolean }
 }
 
 export function buildPublicLoginUrl(rd?: string, options?: { screenHint?: 'signup' }): string {

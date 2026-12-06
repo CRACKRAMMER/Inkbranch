@@ -37,7 +37,7 @@ func TestBackupRestoreRoundTripAndSecurityChecks(t *testing.T) {
 		BackupsDir: backupsDir,
 	}
 	st := state.NewMemoryStore()
-	_ = st.SetSetting(context.Background(), "feed_mode", json.RawMessage(`"summary"`))
+	_ = st.SetSetting(context.Background(), "comments_mode", json.RawMessage(`"giscus"`))
 	storage := media.NewLocalStorage(uploadsDir)
 
 	rec, archivePath, err := CreateBackup(context.Background(), cfg, st, storage, nil, "test-backup")
@@ -57,7 +57,7 @@ func TestBackupRestoreRoundTripAndSecurityChecks(t *testing.T) {
 
 	// Mutate content + state, then restore from backup archive
 	_ = os.WriteFile(postPath, []byte("corrupted"), 0o644)
-	_ = st.SetSetting(context.Background(), "feed_mode", json.RawMessage(`"full"`))
+	_ = st.SetSetting(context.Background(), "comments_mode", json.RawMessage(`"builtin"`))
 
 	f, err := os.Open(archivePath)
 	if err != nil {
@@ -76,8 +76,8 @@ func TestBackupRestoreRoundTripAndSecurityChecks(t *testing.T) {
 		t.Fatalf("restored markdown mismatch: got=%q", restoredMD)
 	}
 	settings, _ := st.GetAllSettings(context.Background())
-	if string(settings["feed_mode"]) != `"summary"` {
-		t.Fatalf("expected restored setting feed_mode=summary, got %s", settings["feed_mode"])
+	if string(settings["comments_mode"]) != `"giscus"` {
+		t.Fatalf("expected restored setting comments_mode=giscus, got %s", settings["comments_mode"])
 	}
 
 	// Verify traversal rejection on malicious archive

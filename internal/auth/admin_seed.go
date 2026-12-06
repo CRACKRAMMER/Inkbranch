@@ -29,11 +29,11 @@ func EnsureInitialAdmin(ctx context.Context, st state.Store, cfg *config.Config)
 
 	email := strings.TrimSpace(cfg.AdminEmail)
 	if email == "" {
-		email = "crackrammer@gmail.com"
+		email = "admin@example.com"
 	}
 	name := strings.TrimSpace(cfg.AdminName)
 	if name == "" {
-		name = "CRACKRAMMER"
+		name = "Admin"
 	}
 
 	plainPass := strings.TrimSpace(cfg.AdminInitPassword)
@@ -86,7 +86,7 @@ func ResetAdminPassword(ctx context.Context, st state.Store, cfg *config.Config,
 		targetEmail = cfg.AdminEmail
 	}
 	if targetEmail == "" {
-		targetEmail = "crackrammer@gmail.com"
+		targetEmail = "admin@example.com"
 	}
 
 	user, err := st.GetUserByEmail(ctx, targetEmail)

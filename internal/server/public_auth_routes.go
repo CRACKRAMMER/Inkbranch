@@ -157,13 +157,24 @@ func (s *Server) handlePublicAuthMe(w http.ResponseWriter, r *http.Request) {
 		studioURL = strings.TrimRight(s.cfg.CitadelPublicURL, "/") + "/blog/"
 	}
 
+	brand := s.authBranding(r.Context())
+	registrationEnabled := false
+	if s.cfg.UsesCitadel() && brand.AllowRegistration {
+		if cit := s.auth.Citadel(); cit != nil {
+			registrationEnabled = cit.LiveRegistrationPolicy() == "open" || s.cfg.CitadelShowRegister
+		} else {
+			registrationEnabled = s.cfg.CitadelShowRegister
+		}
+	}
+
 	resp := map[string]any{
 		"authMode":            s.cfg.AuthMode,
 		"usesCitadel":         s.cfg.UsesCitadel(),
 		"citadelPublicUrl":    s.cfg.CitadelPublicURL,
 		"studioUrl":           studioURL,
-		"authBrand":           s.authBranding(r.Context()),
-		"registrationEnabled": s.cfg.UsesCitadel() && s.cfg.CitadelShowRegister,
+		"authBrand":           brand,
+		"allowRegistration":   brand.AllowRegistration,
+		"registrationEnabled": registrationEnabled,
 		"authenticated":       false,
 	}
 	if !s.cfg.UsesCitadel() {
@@ -203,9 +214,6 @@ func (s *Server) handlePublicAuthLogout(w http.ResponseWriter, r *http.Request) 
 	}
 
 	resp := map[string]any{"ok": true}
-	if s.cfg.UsesCitadel() && strings.TrimSpace(s.cfg.CitadelPublicURL) != "" {
-		resp["citadelLogoutUrl"] = strings.TrimRight(s.cfg.CitadelPublicURL, "/") + "/oauth/logout?rd=" + url.QueryEscape(s.cfg.SiteURL)
-	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

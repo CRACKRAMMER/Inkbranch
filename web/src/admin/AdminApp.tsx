@@ -72,7 +72,7 @@ export function AdminApp() {
   const [activeTab, setActiveTab] = useState<StudioTab>('editor')
 
   // Login / MFA state
-  const [email, setEmail] = useState('crackrammer@gmail.com')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [mfaToken, setMfaToken] = useState('')
   const [mfaCode, setMfaCode] = useState('')
@@ -287,6 +287,7 @@ export function AdminApp() {
                     autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    placeholder="admin@example.com"
                     className="editorial-input"
                   />
                 </label>
@@ -330,7 +331,7 @@ export function AdminApp() {
           ))}
 
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-muted)]">
-            <span>{isCitadelOnly ? `${authBrandName} Portal` : `管理员：${email}`}</span>
+            <span>{isCitadelOnly ? `${authBrandName} Portal` : email ? `管理员：${email}` : '管理员登录'}</span>
             <a href={blogHomeHref} className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline">
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               返回博客首页

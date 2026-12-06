@@ -6,11 +6,15 @@ export interface AuthBrandInfo {
   iconMonoUrl?: string
   faviconUrl?: string
   subtitle?: string
+  allowRegistration?: boolean
+  defaultBackground?: string
+  backgroundImageUrl?: string
 }
 
 export const DEFAULT_AUTH_BRAND: AuthBrandInfo = {
   name: 'Citadel',
   subtitle: 'Single Sign-On Gate',
+  allowRegistration: false,
 }
 
 export function sanitizeBrandUrl(raw: unknown): string {
@@ -42,6 +46,8 @@ export function normalizeAuthBrand(input?: Partial<AuthBrandInfo> | null): AuthB
     typeof input?.subtitle === 'string' && input.subtitle.trim()
       ? input.subtitle.trim()
       : DEFAULT_AUTH_BRAND.subtitle
+  const defaultBackground = typeof input?.defaultBackground === 'string' ? input.defaultBackground.trim() : ''
+  const backgroundImageUrl = sanitizeBrandUrl(input?.backgroundImageUrl)
 
   return {
     name,
@@ -51,6 +57,9 @@ export function normalizeAuthBrand(input?: Partial<AuthBrandInfo> | null): AuthB
     iconMonoUrl: iconMonoUrl || undefined,
     faviconUrl: faviconUrl || undefined,
     subtitle,
+    allowRegistration: typeof input?.allowRegistration === 'boolean' ? input.allowRegistration : false,
+    defaultBackground: defaultBackground || undefined,
+    backgroundImageUrl: backgroundImageUrl || undefined,
   }
 }
 

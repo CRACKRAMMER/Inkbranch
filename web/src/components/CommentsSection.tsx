@@ -310,10 +310,10 @@ export function CommentsSection({
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await logoutPublicReader()
-                    await queryClient.invalidateQueries({ queryKey: ['public-auth-me'] })
-                    if (res.citadelLogoutUrl) {
-                      window.location.assign(res.citadelLogoutUrl)
+                    try {
+                      await logoutPublicReader()
+                    } finally {
+                      await queryClient.invalidateQueries({ queryKey: ['public-auth-me'] })
                     }
                   }}
                   className="cursor-pointer font-medium text-[var(--text-muted)] hover:text-[var(--tone-danger)]"

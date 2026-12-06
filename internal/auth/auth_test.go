@@ -55,8 +55,8 @@ func TestEnsureInitialAdminAndPasswordFile(t *testing.T) {
 	cfg := &config.Config{
 		SiteURL:           "http://localhost:3000",
 		SiteName:          "Inkbranch",
-		AdminEmail:        "crackrammer@gmail.com",
-		AdminName:         "CRACKRAMMER",
+		AdminEmail:        "admin@example.com",
+		AdminName:         "Admin",
 		AdminPasswordFile: pwFile,
 	}
 	st := state.NewMemoryStore()
@@ -94,7 +94,7 @@ func TestEnsureInitialAdminAndPasswordFile(t *testing.T) {
 	// Login with generated password succeeds
 	svc := NewService(cfg, st)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
-	out, err := svc.LoginWithPassword(context.Background(), "crackrammer@gmail.com", pw, req)
+	out, err := svc.LoginWithPassword(context.Background(), "admin@example.com", pw, req)
 	if err != nil || out.CookieToken == "" {
 		t.Fatalf("login with seeded admin failed: %v", err)
 	}
@@ -110,8 +110,8 @@ func TestTOTPRecoveryCodesAndPATScopes(t *testing.T) {
 	hash, _ := HashPassword("SuperSecureAdminPass!99")
 	user, _ := st.CreateUser(context.Background(), state.User{
 		ID:           uuid.New(),
-		Email:        "crackrammer@gmail.com",
-		Name:         "CRACKRAMMER",
+		Email:        "admin@example.com",
+		Name:         "Admin",
 		PasswordHash: hash,
 		Role:         "admin",
 	})

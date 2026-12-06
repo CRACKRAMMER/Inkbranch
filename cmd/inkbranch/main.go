@@ -559,7 +559,6 @@ func runServe(args []string) int {
 	}
 	mailer := distribution.NewMailer(cfg)
 	webhooks := distribution.NewWebhookDispatcher(cfg, stateStore)
-	poller := community.NewFeedPoller()
 	turnstile := community.NewTurnstileVerifier(cfg.TurnstileSecretKey)
 
 	srv, err := server.New(server.Options{
@@ -572,7 +571,6 @@ func runServe(args []string) int {
 		Storage:   storageDriver,
 		Mailer:    mailer,
 		Webhooks:  webhooks,
-		Poller:    poller,
 		Turnstile: turnstile,
 		Store:     store,
 		MD:        mdRenderer,
@@ -584,7 +582,7 @@ func runServe(args []string) int {
 		return 1
 	}
 
-	// Start background scheduler (scheduled publishing, friend RSS polling, analytics daily rollup).
+	// Start background scheduler (scheduled publishing, analytics daily rollup).
 	go ops.StartScheduler(ctx, ops.SchedulerDeps{
 		Config:   cfg,
 		Logger:   logger,
@@ -593,7 +591,6 @@ func runServe(args []string) int {
 		State:    stateStore,
 		Storage:  storageDriver,
 		Webhooks: webhooks,
-		Poller:   poller,
 	})
 
 	// Start content watcher for instant hot-reload on disk Markdown edits.

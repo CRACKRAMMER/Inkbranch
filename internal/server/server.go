@@ -90,7 +90,6 @@ type Options struct {
 	Storage   media.StorageDriver
 	Mailer    distribution.MailSender
 	Webhooks  *distribution.WebhookDispatcher
-	Poller    *community.FeedPoller
 	Turnstile *community.TurnstileVerifier
 	Store     *content.Store
 	MD        *markdown.Renderer
@@ -105,29 +104,28 @@ type shellTemplate struct {
 	afterPreload   string
 }
 
-// Server serves the Inkbranch API, Open Web feeds, static assets, and hybrid SEO HTML shell.
+// Server serves the Inkbranch API, static assets, and hybrid SEO HTML shell.
 type Server struct {
-	cfg       *config.Config
-	logger    *slog.Logger
-	pool      *pgxpool.Pool
-	repo      *db.Repo
-	state     state.Store
-	auth      *auth.Service
-	storage   media.StorageDriver
-	mailer    distribution.MailSender
-	webhooks  *distribution.WebhookDispatcher
-	poller    *community.FeedPoller
-	turnstile *community.TurnstileVerifier
-	store     *content.Store
-	md        *markdown.Renderer
-	og        *media.OGRenderer
+	cfg            *config.Config
+	logger         *slog.Logger
+	pool           *pgxpool.Pool
+	repo           *db.Repo
+	state          state.Store
+	auth           *auth.Service
+	storage        media.StorageDriver
+	mailer         distribution.MailSender
+	webhooks       *distribution.WebhookDispatcher
+	turnstile      *community.TurnstileVerifier
+	store          *content.Store
+	md             *markdown.Renderer
+	og             *media.OGRenderer
 	router         *chi.Mux
 	humaAPI        huma.API
 	distSubFS      fs.FS
 	adminDistSubFS fs.FS
 	shell          shellTemplate
-	chromaCSS string
-	version   string
+	chromaCSS      string
+	version        string
 }
 
 // New initializes the Chi router, middlewares, Huma OpenAPI endpoints, feeds, and SPA/SEO shell.
@@ -195,10 +193,6 @@ func New(opts Options) (*Server, error) {
 	if webhooks == nil {
 		webhooks = distribution.NewWebhookDispatcher(opts.Config, st)
 	}
-	poller := opts.Poller
-	if poller == nil {
-		poller = community.NewFeedPoller()
-	}
 	turnstile := opts.Turnstile
 	if turnstile == nil {
 		turnstile = community.NewTurnstileVerifier(opts.Config.TurnstileSecretKey)
@@ -230,20 +224,19 @@ func New(opts Options) (*Server, error) {
 
 	r := chi.NewRouter()
 	s := &Server{
-		cfg:       opts.Config,
-		logger:    logger,
-		pool:      opts.Pool,
-		repo:      opts.Repo,
-		state:     st,
-		auth:      authSvc,
-		storage:   storageDriver,
-		mailer:    mailer,
-		webhooks:  webhooks,
-		poller:    poller,
-		turnstile: turnstile,
-		store:     opts.Store,
-		md:        mdRenderer,
-		og:        ogRenderer,
+		cfg:            opts.Config,
+		logger:         logger,
+		pool:           opts.Pool,
+		repo:           opts.Repo,
+		state:          st,
+		auth:           authSvc,
+		storage:        storageDriver,
+		mailer:         mailer,
+		webhooks:       webhooks,
+		turnstile:      turnstile,
+		store:          opts.Store,
+		md:             mdRenderer,
+		og:             ogRenderer,
 		router:         r,
 		distSubFS:      distSubFS,
 		adminDistSubFS: adminDistSubFS,

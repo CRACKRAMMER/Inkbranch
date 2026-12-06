@@ -66,7 +66,6 @@ func (s *Server) registerAdminRoutes() {
 	s.router.Post("/api/v1/admin/friends", s.withAdminAuth("content:write", s.handleAdminSaveFriend))
 	s.router.Patch("/api/v1/admin/friends/{id}", s.withAdminAuth("content:write", s.handleAdminUpdateFriend))
 	s.router.Delete("/api/v1/admin/friends/{id}", s.withAdminAuth("content:write", s.handleAdminDeleteFriend))
-	s.router.Post("/api/v1/admin/friends/poll", s.withAdminAuth("content:write", s.handleAdminPollFriends))
 
 	s.router.Get("/api/v1/admin/newsletter/subscribers", s.withAdminAuth("content:read", s.handleAdminListSubscribers))
 	s.router.Delete("/api/v1/admin/newsletter/subscribers/{id}", s.withAdminAuth("content:write", s.handleAdminDeleteSubscriber))
@@ -1110,7 +1109,6 @@ func (s *Server) handleAdminSaveFriend(w http.ResponseWriter, r *http.Request, _
 	var body struct {
 		Name        string `json:"name"`
 		URL         string `json:"url"`
-		FeedURL     string `json:"feedUrl"`
 		AvatarURL   string `json:"avatarUrl"`
 		Description string `json:"description"`
 		GroupName   string `json:"groupName"`
@@ -1135,7 +1133,6 @@ func (s *Server) handleAdminSaveFriend(w http.ResponseWriter, r *http.Request, _
 		ID:          uuid.New(),
 		Name:        strings.TrimSpace(body.Name),
 		URL:         strings.TrimSpace(body.URL),
-		FeedURL:     strings.TrimSpace(body.FeedURL),
 		AvatarURL:   strings.TrimSpace(body.AvatarURL),
 		Description: strings.TrimSpace(body.Description),
 		GroupName:   strings.TrimSpace(body.GroupName),
@@ -1164,7 +1161,6 @@ func (s *Server) handleAdminUpdateFriend(w http.ResponseWriter, r *http.Request,
 	var body struct {
 		Name        *string `json:"name"`
 		URL         *string `json:"url"`
-		FeedURL     *string `json:"feedUrl"`
 		AvatarURL   *string `json:"avatarUrl"`
 		Description *string `json:"description"`
 		GroupName   *string `json:"groupName"`
@@ -1180,9 +1176,6 @@ func (s *Server) handleAdminUpdateFriend(w http.ResponseWriter, r *http.Request,
 	}
 	if body.URL != nil {
 		existing.URL = strings.TrimSpace(*body.URL)
-	}
-	if body.FeedURL != nil {
-		existing.FeedURL = strings.TrimSpace(*body.FeedURL)
 	}
 	if body.AvatarURL != nil {
 		existing.AvatarURL = strings.TrimSpace(*body.AvatarURL)
@@ -1214,11 +1207,6 @@ func (s *Server) handleAdminDeleteFriend(w http.ResponseWriter, r *http.Request,
 	}
 	_ = s.state.DeleteFriendLink(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleAdminPollFriends(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
-	checked, added := s.poller.PollAll(r.Context(), s.state)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "checked": checked, "itemsUpdated": added})
 }
 
 func (s *Server) handleAdminListSubscribers(w http.ResponseWriter, r *http.Request, _ *auth.Principal) {
@@ -1336,7 +1324,6 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request, 
 	out := map[string]any{
 		"site_name":            s.effectiveSiteName(r.Context()),
 		"site_description":     s.effectiveSiteDesc(r.Context()),
-		"feed_mode":            s.siteSettingString(r.Context(), "feed_mode", "full"),
 		"comments_mode":        s.siteSettingString(r.Context(), "comments_mode", "builtin"),
 		"comment_auto_approve": s.siteSettingBool(r.Context(), "comment_auto_approve", false),
 		"giscus_repo":          s.siteSettingString(r.Context(), "giscus_repo", ""),
@@ -1345,6 +1332,9 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request, 
 		"giscus_category_id":   s.siteSettingString(r.Context(), "giscus_category_id", ""),
 	}
 	for k, v := range raw {
+		if k == "feed_mode" {
+			continue
+		}
 		var parsed any
 		if json.Unmarshal(v, &parsed) == nil {
 			out[k] = parsed
@@ -1362,7 +1352,6 @@ func (s *Server) handleAdminPutSettings(w http.ResponseWriter, r *http.Request, 
 	allowedKeys := map[string]bool{
 		"site_name":            true,
 		"site_description":     true,
-		"feed_mode":            true,
 		"comments_mode":        true,
 		"comment_auto_approve": true,
 		"giscus_repo":          true,
@@ -1373,12 +1362,6 @@ func (s *Server) handleAdminPutSettings(w http.ResponseWriter, r *http.Request, 
 	for k, v := range body {
 		if !allowedKeys[k] {
 			continue
-		}
-		if k == "feed_mode" {
-			if str, ok := v.(string); ok && str != "full" && str != "summary" {
-				writeAPIError(w, http.StatusBadRequest, "Invalid feed_mode", "Must be full or summary.")
-				return
-			}
 		}
 		if k == "comments_mode" {
 			if str, ok := v.(string); ok && str != "builtin" && str != "giscus" && str != "off" {

@@ -231,7 +231,6 @@ export interface FriendLinkRecord {
   id: string
   name: string
   url: string
-  feedUrl?: string
   avatarUrl?: string
   description: string
   groupName: string
@@ -273,7 +272,6 @@ export interface RedirectRecord {
 export interface SiteSettingsMap {
   site_name: string
   site_description: string
-  feed_mode: 'full' | 'summary'
   comments_mode: 'builtin' | 'giscus' | 'off'
   comment_auto_approve: boolean
   giscus_repo: string
@@ -611,7 +609,6 @@ export const adminApi = {
       body: JSON.stringify(payload),
     }),
   deleteFriend: (id: string) => adminRequest<{ ok: boolean }>(`/api/v1/admin/friends/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  pollFriends: () => adminRequest<{ ok: boolean; checked: number; itemsUpdated: number }>('/api/v1/admin/friends/poll', { method: 'POST' }),
 
   listSubscribers: () => adminRequest<{ items: SubscriberRecord[] }>('/api/v1/admin/newsletter/subscribers'),
   deleteSubscriber: (id: string) =>

@@ -491,7 +491,6 @@ export function FriendsPanel() {
   const [items, setItems] = useState<FriendLinkRecord[]>([])
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
-  const [feedUrl, setFeedUrl] = useState('')
   const [desc, setDesc] = useState('')
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
@@ -511,33 +510,16 @@ export function FriendsPanel() {
 
   return (
     <div className="editorial-card space-y-5 p-5">
-      <PanelHeader
-        title={`友链与订阅朋友圈 (${items.length})`}
-        actions={
-          <button
-            type="button"
-            onClick={async () => {
-              const res = await adminApi.pollFriends()
-              setMsg(`已抓取 ${res.checked} 个友链订阅源，新增/更新 ${res.itemsUpdated} 条动态`)
-              await load()
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)]"
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            立即轮询友链 RSS
-          </button>
-        }
-      />
+      <PanelHeader title={`友链名录 (${items.length})`} />
       <FeedbackBanner message={msg} error={err} />
 
       <form
         onSubmit={async (e) => {
           e.preventDefault()
           try {
-            await adminApi.createFriend({ name, url, feedUrl, description: desc, status: 'active' })
+            await adminApi.createFriend({ name, url, description: desc, status: 'active' })
             setName('')
             setUrl('')
-            setFeedUrl('')
             setDesc('')
             setMsg('友链已添加')
             await load()
@@ -545,11 +527,10 @@ export function FriendsPanel() {
             setErr(ex instanceof Error ? ex.message : '添加失败')
           }
         }}
-        className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 sm:grid-cols-5"
+        className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 sm:grid-cols-4"
       >
         <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="站点名称" className="editorial-input !min-h-9 !py-1 !text-xs" />
         <input required type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com" className="editorial-input !min-h-9 !py-1 !text-xs" />
-        <input type="url" value={feedUrl} onChange={(e) => setFeedUrl(e.target.value)} placeholder="RSS/Atom URL" className="editorial-input !min-h-9 !py-1 !text-xs" />
         <input required value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="一句话简介" className="editorial-input !min-h-9 !py-1 !text-xs" />
         <button type="submit" className="inline-flex items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)]">
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -565,7 +546,7 @@ export function FriendsPanel() {
                 <span>{fl.name}</span>
                 <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] uppercase">{fl.status}</span>
               </div>
-              <div className="text-[var(--text-muted)]">{fl.url} {fl.feedUrl ? `· ${fl.feedUrl}` : ''}</div>
+              <div className="text-[var(--text-muted)]">{fl.url}</div>
             </div>
             <div className="flex items-center gap-2">
               {fl.status !== 'active' && (
@@ -715,7 +696,7 @@ export function SettingsRedirectsPanel() {
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <section className="editorial-card space-y-4 p-5 lg:col-span-6">
-        <PanelHeader title="站点动态配置" subtitle="即时生效（RSS 全文/摘要、评论模式、站点标题）" />
+        <PanelHeader title="站点动态配置" subtitle="即时生效（评论模式、站点标题与描述）" />
         <FeedbackBanner message={msg} error={err} />
         {settings && (
           <form
@@ -740,31 +721,18 @@ export function SettingsRedirectsPanel() {
               <span className="text-[var(--text-muted)]">站点描述</span>
               <input value={settings.site_description} onChange={(e) => setSettings({ ...settings, site_description: e.target.value })} className="editorial-input !min-h-9 !py-1 !text-xs" />
             </label>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block space-y-1">
-                <span className="text-[var(--text-muted)]">RSS/Atom/JSON Feed 模式</span>
-                <select
-                  value={settings.feed_mode}
-                  onChange={(e) => setSettings({ ...settings, feed_mode: e.target.value as 'full' | 'summary' })}
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
-                >
-                  <option value="full">full (完整正文)</option>
-                  <option value="summary">summary (仅摘要)</option>
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span className="text-[var(--text-muted)]">评论系统模式</span>
-                <select
-                  value={settings.comments_mode}
-                  onChange={(e) => setSettings({ ...settings, comments_mode: e.target.value as 'builtin' | 'giscus' | 'off' })}
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
-                >
-                  <option value="builtin">内置嵌套评论</option>
-                  <option value="giscus">Giscus</option>
-                  <option value="off">全站关闭</option>
-                </select>
-              </label>
-            </div>
+            <label className="block space-y-1">
+              <span className="text-[var(--text-muted)]">评论系统模式</span>
+              <select
+                value={settings.comments_mode}
+                onChange={(e) => setSettings({ ...settings, comments_mode: e.target.value as 'builtin' | 'giscus' | 'off' })}
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
+              >
+                <option value="builtin">内置嵌套评论</option>
+                <option value="giscus">Giscus</option>
+                <option value="off">全站关闭</option>
+              </select>
+            </label>
             <label className="inline-flex items-center gap-2">
               <input
                 type="checkbox"

@@ -1,9 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { CheckCircle2, ExternalLink, Plus, Rss, Users, X } from 'lucide-react'
+import { CheckCircle2, ExternalLink, Plus, Users, X } from 'lucide-react'
 import { APIError, applyFriendLink, getFriends } from '../lib/api'
 import { attachClosedByFallback } from '../lib/dialog'
-import { formatDateISO } from '../lib/format'
 
 export function FriendsPage() {
   const { data, isLoading } = useQuery({
@@ -17,13 +16,11 @@ export function FriendsPage() {
   const dialogTitleId = useId()
   const nameId = useId()
   const urlId = useId()
-  const feedId = useId()
   const descId = useId()
   const emailId = useId()
 
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
-  const [feedUrl, setFeedUrl] = useState('')
   const [description, setDescription] = useState('')
   const [contactEmail, setContactEmail] = useState('')
   const [formErr, setFormErr] = useState('')
@@ -31,7 +28,7 @@ export function FriendsPage() {
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
-    document.title = '友链与 RSS 聚合 Friends — Inkbranch'
+    document.title = '邻里友链 Friends — Inkbranch'
   }, [])
 
   useEffect(() => {
@@ -63,10 +60,6 @@ export function FriendsPage() {
       setFormErr('请填写完整的博客主页地址（含 https://）')
       return
     }
-    if (feedUrl.trim() && !/^https?:\/\//i.test(feedUrl.trim())) {
-      setFormErr('RSS 地址需以 http:// 或 https:// 开头')
-      return
-    }
     if (!description.trim()) {
       setFormErr('请填写一句简短博客介绍')
       return
@@ -78,14 +71,12 @@ export function FriendsPage() {
       const res = await applyFriendLink({
         name: name.trim(),
         url: url.trim(),
-        feedUrl: feedUrl.trim() || undefined,
         description: description.trim(),
         contactEmail: contactEmail.trim() || undefined,
       })
-      setSubmitOK(res.message ?? '友链申请已收到，审核通过后将自动纳入友链名录与 RSS 聚合。')
+      setSubmitOK(res.message ?? '友链申请已收到，审核通过后将自动纳入友链名录。')
       setName('')
       setUrl('')
-      setFeedUrl('')
       setDescription('')
       setContactEmail('')
     } catch (err) {
@@ -100,7 +91,6 @@ export function FriendsPage() {
   }
 
   const links = data?.links ?? []
-  const feeds = data?.feeds ?? []
 
   return (
     <div className="space-y-10">
@@ -108,13 +98,13 @@ export function FriendsPage() {
         <div className="space-y-2">
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--accent)]">
             <Users className="h-4 w-4" aria-hidden="true" />
-            <span>Blogroll & Syndication</span>
+            <span>Blogroll</span>
           </div>
           <h1 id="page-heading" tabIndex={-1} className="text-3xl font-bold tracking-tight">
-            邻里友链与博友动态聚合
+            邻里友链
           </h1>
           <p className="max-w-2xl text-sm text-[var(--text-secondary)]">
-            关注独立书写者与技术同行，后端每两小时礼貌巡检友好站点的 RSS 订阅流，保持独立博客间的连接。
+            记录值得长期阅读的独立博客与技术同行站点，保持开放网络之间的连接。
           </p>
         </div>
 
@@ -188,46 +178,6 @@ export function FriendsPage() {
         )}
       </section>
 
-      {/* Syndicated RSS Timeline */}
-      <section aria-label="博友近期更新聚合" className="space-y-4">
-        <div className="flex items-center gap-2">
-          <Rss className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-          <h2 className="text-lg font-bold">博友近期更新动态 ({feeds.length})</h2>
-        </div>
-
-        {feeds.length === 0 ? (
-          <div className="editorial-card p-8 text-center text-sm text-[var(--text-muted)]">
-            暂无友链 RSS 聚合更新文章，待订阅友链站点后将自动同步。
-          </div>
-        ) : (
-          <ul className="editorial-card divide-y divide-[var(--border-subtle)]">
-            {feeds.map((item) => (
-              <li key={item.id} className="p-4 transition-colors hover:bg-[var(--bg-elevated)]">
-                <a
-                  href={item.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block space-y-1"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-                    <span className="font-semibold text-[var(--accent)]">{item.friendName}</span>
-                    <time dateTime={item.publishedAt} className="font-mono">
-                      {formatDateISO(item.publishedAt)}
-                    </time>
-                  </div>
-                  <div className="text-sm font-bold text-[var(--text-primary)]">{item.title}</div>
-                  {item.summary ? (
-                    <p className="line-clamp-2 text-xs text-[var(--text-secondary)]">
-                      {item.summary}
-                    </p>
-                  ) : null}
-                </a>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
       {/* Friend Link Apply Modal */}
       <dialog
         ref={dialogRef}
@@ -289,23 +239,6 @@ export function FriendsPage() {
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   placeholder="https://blog.example.com"
-                  className="editorial-input"
-                />
-              </div>
-
-              <div>
-                <label htmlFor={feedId} className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                  RSS / Atom 地址（填写后支持聚合同步）
-                </label>
-                <input
-                  id={feedId}
-                  type="url"
-                  autocorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  value={feedUrl}
-                  onChange={(e) => setFeedUrl(e.target.value)}
-                  placeholder="https://blog.example.com/feed.xml"
                   className="editorial-input"
                 />
               </div>

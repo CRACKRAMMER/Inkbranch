@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CRACKRAMMER/Inkbranch/internal/community"
 	"github.com/CRACKRAMMER/Inkbranch/internal/config"
 	"github.com/CRACKRAMMER/Inkbranch/internal/content"
 	"github.com/CRACKRAMMER/Inkbranch/internal/db"
@@ -25,20 +24,17 @@ type SchedulerDeps struct {
 	State    state.Store
 	Storage  media.StorageDriver
 	Webhooks *distribution.WebhookDispatcher
-	Poller   *community.FeedPoller
 }
 
-// StartScheduler launches background maintenance ticks (scheduled post publishing, friend RSS polling,
-// analytics daily rollup, and periodic backup retention) until ctx is canceled.
+// StartScheduler launches background maintenance ticks (scheduled post publishing and
+// analytics daily rollup) until ctx is canceled.
 func StartScheduler(ctx context.Context, deps SchedulerDeps) {
 	if deps.Logger == nil {
 		return
 	}
 	pubTicker := time.NewTicker(1 * time.Minute)
-	rssTicker := time.NewTicker(30 * time.Minute)
 	analyticsTicker := time.NewTicker(15 * time.Minute)
 	defer pubTicker.Stop()
-	defer rssTicker.Stop()
 	defer analyticsTicker.Stop()
 
 	for {
@@ -47,11 +43,6 @@ func StartScheduler(ctx context.Context, deps SchedulerDeps) {
 			return
 		case now := <-pubTicker.C:
 			publishDueScheduledDocs(ctx, deps, now.UTC())
-		case <-rssTicker.C:
-			if deps.Poller != nil && deps.State != nil {
-				checked, added := deps.Poller.PollAll(ctx, deps.State)
-				deps.Logger.Debug("scheduled friends RSS poll finished", "checked", checked, "items", added)
-			}
 		case now := <-analyticsTicker.C:
 			if deps.State != nil {
 				_ = deps.State.RollupAnalyticsDaily(ctx, now.UTC())

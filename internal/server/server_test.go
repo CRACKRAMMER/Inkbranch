@@ -204,10 +204,13 @@ func TestHybridSEOShellMarkdownNegotiationAndFeeds(t *testing.T) {
 		t.Fatalf("expected noindex meta on 404 page")
 	}
 
-	// Open Web AI & Feed endpoints
+	// Open Web AI endpoints (RSS/Atom/JSON Feed endpoints removed)
 	llms := doReq(h, http.MethodGet, "/llms.txt", nil)
 	if llms.Code != http.StatusOK || !strings.Contains(llms.Body.String(), "atomic-writes.md") {
 		t.Fatalf("/llms.txt check failed: code=%d", llms.Code)
+	}
+	if strings.Contains(llms.Body.String(), "feed.xml") || strings.Contains(llms.Body.String(), "atom.xml") || strings.Contains(llms.Body.String(), "feed.json") {
+		t.Fatalf("/llms.txt should not advertise removed feed endpoints: %s", llms.Body.String())
 	}
 
 	llmsFull := doReq(h, http.MethodGet, "/llms-full.txt", nil)
@@ -215,19 +218,11 @@ func TestHybridSEOShellMarkdownNegotiationAndFeeds(t *testing.T) {
 		t.Fatalf("/llms-full.txt check failed: code=%d", llmsFull.Code)
 	}
 
-	rss := doReq(h, http.MethodGet, "/feed.xml", nil)
-	if rss.Code != http.StatusOK || !strings.Contains(rss.Body.String(), `<rss version="2.0"`) {
-		t.Fatalf("/feed.xml check failed: code=%d", rss.Code)
-	}
-
-	atom := doReq(h, http.MethodGet, "/atom.xml", nil)
-	if atom.Code != http.StatusOK || !strings.Contains(atom.Body.String(), `<feed xmlns="http://www.w3.org/2005/Atom"`) {
-		t.Fatalf("/atom.xml check failed: code=%d", atom.Code)
-	}
-
-	jf := doReq(h, http.MethodGet, "/feed.json", nil)
-	if jf.Code != http.StatusOK || !strings.Contains(jf.Body.String(), "https://jsonfeed.org/version/1.1") {
-		t.Fatalf("/feed.json check failed: code=%d", jf.Code)
+	for _, removedFeed := range []string{"/feed.xml", "/rss.xml", "/atom.xml", "/feed.json", "/tags/go/feed.xml", "/categories/Engineering/feed.xml"} {
+		rec := doReq(h, http.MethodGet, removedFeed, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected %s to return 404 after RSS removal, got %d", removedFeed, rec.Code)
+		}
 	}
 
 	sitemap := doReq(h, http.MethodGet, "/sitemap.xml", nil)

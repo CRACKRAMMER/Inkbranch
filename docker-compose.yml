@@ -66,8 +66,8 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-Inkbranch <noreply@localhost>}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-crackrammer@gmail.com}
-      ADMIN_NAME: ${ADMIN_NAME:-CRACKRAMMER}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_NAME: ${ADMIN_NAME:-Admin}
       ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-${ADMIN_PASSWORD:-}}
       ADMIN_INITIAL_PASSWORD_FILE: ${ADMIN_INITIAL_PASSWORD_FILE:-/app/backups/.initial-admin-password}
     volumes:

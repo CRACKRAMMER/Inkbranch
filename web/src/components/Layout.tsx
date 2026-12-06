@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useRouterState } from '@tanstack/react-router'
-import { LogOut, Menu, Monitor, Moon, Rss, Search, Sparkles, Sun, X } from 'lucide-react'
+import { LogOut, Menu, Monitor, Moon, Search, Sparkles, Sun, X } from 'lucide-react'
 import { attachClosedByFallback } from '../lib/dialog'
 import { normalizeAuthBrand, readInitialAuthBrand } from '../lib/authBrand'
 import { getInitialSiteInfo } from '../lib/preload'
@@ -43,12 +43,8 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const handleReaderLogout = async () => {
     try {
-      const res = await logoutPublicReader()
-      await queryClient.invalidateQueries({ queryKey: ['public-auth-me'] })
-      if (res.citadelLogoutUrl) {
-        window.location.assign(res.citadelLogoutUrl)
-      }
-    } catch {
+      await logoutPublicReader()
+    } finally {
       await queryClient.invalidateQueries({ queryKey: ['public-auth-me'] })
     }
   }
@@ -147,15 +143,6 @@ export function Layout({ children }: { children: ReactNode }) {
               <span className="hidden sm:inline">搜索</span>
               <kbd className="kbd-chip hidden sm:inline-flex">⌘K</kbd>
             </button>
-
-            <a
-              href="/feed.xml"
-              aria-label="RSS 订阅源"
-              title="RSS 2.0 订阅源"
-              className="hidden h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--accent)] sm:inline-flex"
-            >
-              <Rss className="h-4 w-4" aria-hidden="true" />
-            </a>
 
             <button
               type="button"
@@ -261,15 +248,6 @@ export function Layout({ children }: { children: ReactNode }) {
                 {site.description}
               </p>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--text-muted)]">
-                <a href="/feed.xml" className="hover:text-[var(--accent)]">
-                  RSS 2.0
-                </a>
-                <a href="/atom.xml" className="hover:text-[var(--accent)]">
-                  Atom 1.0
-                </a>
-                <a href="/feed.json" className="hover:text-[var(--accent)]">
-                  JSON Feed
-                </a>
                 <a href="/llms.txt" className="inline-flex items-center gap-1 hover:text-[var(--accent)]">
                   <Sparkles className="h-3 w-3" aria-hidden="true" />
                   llms.txt
